@@ -75,18 +75,23 @@ describe("run log file", () => {
     ...o,
   });
 
-  it("writes a private file with masked secrets", async () => {
+  it("writes one private folder per run, one file per service, secrets masked", async () => {
     const logDir = path.join(dir, "logs");
-    const sink = createRunLog({
-      dir: logDir,
-      command: "review",
-      maxBodyChars: 1000,
-      now: () => new Date("2026-12-03T10:11:12Z"),
-    });
+    const now = () => new Date("2026-12-03T10:11:12Z");
+    const sink = createRunLog({ dir: logDir, command: "review", maxBodyChars: 1000, now });
     const log = createLogger({ verbose: false, write: () => {}, sink });
     log.addSecret("glpat-supersecret");
+    log.addSecret("jira-supersecret");
     log.debug("debug lines go to the file even without --verbose");
     log.trace(trace());
+    log.trace(
+      trace({
+        service: "jira",
+        url: "https://jira.test/rest/api/2/issue/BANK-1",
+        requestHeaders: { Authorization: "Bearer jira-supersecret" },
+        responseBody: '{"key":"BANK-1"}',
+      }),
+    );
     log.trace(
       trace({
         attempt: 2,
@@ -97,18 +102,45 @@ describe("run log file", () => {
     );
     sink.close();
 
-    assert.equal(path.basename(sink.path), "20261203-101112-review.log");
-    assert.equal((await stat(sink.path)).mode & 0o777, 0o600);
+    assert.equal(path.basename(sink.path), "20261203-101112-review");
+    assert.equal((await stat(sink.path)).mode & 0o777, 0o700);
     assert.equal((await stat(logDir)).mode & 0o777, 0o700);
-    const text = await readFile(sink.path, "utf8");
-    assert.ok(!text.includes("glpat-supersecret"), "no secret anywhere");
-    assert.match(text, /DEBUG debug lines go to the file even without --verbose/);
+    assert.deepEqual((await readdir(sink.path)).sort(), ["gitlab.log", "jira.log", "run.log"]);
+    for (const f of ["gitlab.log", "jira.log", "run.log"]) {
+      const p = path.join(sink.path, f);
+      assert.equal((await stat(p)).mode & 0o777, 0o600, f);
+      const text = await readFile(p, "utf8");
+      assert.ok(!/supersecret/.test(text), `no secret in ${f}`);
+    }
+
+    const run = await readFile(path.join(sink.path, "run.log"), "utf8");
+    assert.match(run, /INFO {2}run log folder: /);
+    assert.match(run, /DEBUG debug lines go to the file even without --verbose/);
     assert.match(
-      text,
-      /==== #1 \S+ gitlab GET https:\/\/gitlab\.test\/api\/v4\/user\?x=1 → 200 in 12 ms\n---- request headers: Accept: application\/json; PRIVATE-TOKEN: \*\*\*/,
+      run,
+      /HTTP {2}#1 gitlab GET https:\/\/gitlab\.test\/api\/v4\/user\?x=1 → 200 in 12 ms \[gitlab\.log\]/,
     );
-    assert.match(text, /"note": "token \*\*\* echoed"/);
-    assert.match(text, /==== #2 .* → failed \(network error ECONNRESET\) in 12 ms \(attempt 2\)/);
+    assert.match(run, /HTTP {2}#2 jira GET .* \[jira\.log\]/);
+    assert.ok(!run.includes("---- response body"), "bodies are only in the service files");
+
+    const gitlab = await readFile(path.join(sink.path, "gitlab.log"), "utf8");
+    assert.match(
+      gitlab,
+      /==== \S+ #1 gitlab GET https:\/\/gitlab\.test\/api\/v4\/user\?x=1 → 200 in 12 ms\n---- request headers: Accept: application\/json; PRIVATE-TOKEN: \*\*\*/,
+    );
+    assert.match(gitlab, /"note": "token \*\*\* echoed"/);
+    assert.match(
+      gitlab,
+      /==== \S+ #3 .* → failed \(network error ECONNRESET\) in 12 ms \(attempt 2\)/,
+    );
+    assert.ok(!gitlab.includes("jira.test"), "each service in its own file");
+    const jira = await readFile(path.join(sink.path, "jira.log"), "utf8");
+    assert.match(jira, /#2 jira GET .*\n---- request headers: Authorization: \*\*\*/);
+
+    // A second run in the same second gets its own folder.
+    const again = createRunLog({ dir: logDir, command: "review", maxBodyChars: 0, now });
+    again.close();
+    assert.equal(path.basename(again.path), "20261203-101112-review-2");
   });
 
   it("buffers early lines until attached, or drops them when logging is off", async () => {
@@ -122,7 +154,7 @@ describe("run log file", () => {
     d.attach(real);
     d.line("info", "after attach");
     real.close();
-    const text = await readFile(real.path, "utf8");
+    const text = await readFile(path.join(real.path, "run.log"), "utf8");
     assert.ok(text.indexOf("before attach") < text.indexOf("after attach"));
 
     const off = new DeferredSink();

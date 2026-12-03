@@ -3,9 +3,9 @@ import path from "node:path";
 import type { HttpTrace, LogLevel, LogSink } from "./log.ts";
 
 /**
- * Per-run log file: every console line (debug included) and every HTTP request/response
- * (GitLab, Jira, Sonar, LLM) with bodies. Bodies can contain company code, so the file stays on
- * this machine: directory 0700, file 0600, secrets already masked by the logger.
+ * Per-run log folder: console lines in run.log, and each service's HTTP requests/responses
+ * (GitLab, Jira, Sonar, LLM) with bodies in its own file. Bodies can contain company code, so it
+ * stays on this machine: directories 0700, files 0600, secrets already masked by the logger.
  */
 
 export interface RunLogOptions {
@@ -65,26 +65,61 @@ export function readableBody(body: string): string {
   return JSON.stringify(v, null, 2);
 }
 
+/** Make `<dir>/<stamp>-<command>[-n]/` (0700); a second run in the same second gets "-2", ... */
+function makeRunDir(dir: string, name: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (let n = 1; ; n++) {
+    const p = path.join(dir, n === 1 ? name : `${name}-${n}`);
+    try {
+      mkdirSync(p, { mode: 0o700 });
+      return p;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST" || n > 99) throw err;
+    }
+  }
+}
+
+/** File name for one service's traffic: gitlab.log, jira.log, sonar.log, llm.log, ... */
+export function serviceFile(service: string): string {
+  return `${service.toLowerCase().replace(/[^a-z0-9_-]/g, "_") || "other"}.log`;
+}
+
+/**
+ * One folder per run, e.g. `logs/20261203-150244-review/`:
+ * - `run.log`: every console line (debug included) plus a one-line index entry per HTTP call
+ * - `gitlab.log`, `jira.log`, `sonar.log`, `llm.log`: that service's requests and responses
+ * Call numbers (#n) are shared across files, so index lines point at the full entry.
+ */
 export function createRunLog(o: RunLogOptions): LogSink & { close(): void } {
   const now = o.now ?? (() => new Date());
-  mkdirSync(o.dir, { recursive: true, mode: 0o700 });
-  const file = path.join(o.dir, `${stamp(now())}-${o.command.replace(/[^\w-]/g, "_")}.log`);
-  const fd = openSync(file, "a", 0o600);
+  const runDir = makeRunDir(o.dir, `${stamp(now())}-${o.command.replace(/[^\w-]/g, "_")}`);
+  const fds = new Map<string, number>();
+  const put = (file: string, s: string) => {
+    let fd = fds.get(file);
+    if (fd === undefined) {
+      fd = openSync(path.join(runDir, file), "a", 0o600);
+      fds.set(file, fd);
+    }
+    appendFileSync(fd, s);
+  };
+  const line = (level: LogLevel, msg: string) =>
+    put("run.log", `${now().toISOString()} ${level.toUpperCase().padEnd(5)} ${msg}\n`);
+  line("info", `run log folder: ${runDir}`);
   let seq = 0;
-  const put = (s: string) => appendFileSync(fd, s);
 
   return {
-    path: file,
-    line(level: LogLevel, msg: string) {
-      put(`${now().toISOString()} ${level.toUpperCase().padEnd(5)} ${msg}\n`);
-    },
+    path: runDir,
+    line,
     http(t: HttpTrace) {
       seq++;
+      const file = serviceFile(t.service);
       const result =
         t.status !== undefined ? `→ ${t.status}` : `→ failed${t.error ? ` (${t.error})` : ""}`;
+      const head = `#${seq} ${t.service} ${t.method} ${t.url} ${result} in ${t.ms} ms${t.attempt > 1 ? ` (attempt ${t.attempt})` : ""}`;
+      put("run.log", `${now().toISOString()} HTTP  ${head} [${file}]\n`);
       const lines = [
         "",
-        `==== #${seq} ${now().toISOString()} ${t.service} ${t.method} ${t.url} ${result} in ${t.ms} ms${t.attempt > 1 ? ` (attempt ${t.attempt})` : ""}`,
+        `==== ${now().toISOString()} ${head}`,
         `---- request headers: ${Object.entries(t.requestHeaders)
           .map(([k, v]) => `${k}: ${v}`)
           .join("; ")}`,
@@ -101,10 +136,11 @@ export function createRunLog(o: RunLogOptions): LogSink & { close(): void } {
           truncate(readableBody(t.responseBody), o.maxBodyChars),
         );
       }
-      put(`${lines.join("\n")}\n`);
+      put(file, `${lines.join("\n")}\n`);
     },
     close() {
-      closeSync(fd);
+      for (const fd of fds.values()) closeSync(fd);
+      fds.clear();
     },
   };
 }

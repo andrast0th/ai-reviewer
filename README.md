@@ -71,13 +71,22 @@ server type, and the Sonar edition. It exits 0 when nothing failed.
 
 ## Logs
 
-Every run writes a **run log** and prints its path first, e.g. `log: logs/20261203-150244-review.log`:
+Every run gets its own **log folder** and prints its path first, e.g. `logs: logs/20261203-150244-review`. Inside,
+each kind of traffic has its own file:
 
-- **Every API call:** GitLab, Jira, SonarQube and the LLM, one block each, with method, full URL, status, time,
-  retries and failures, then the request and response bodies. LLM calls are laid out readably: the prompt as
-  `[system]` / `[user]` blocks with real line breaks, and the reply as `[assistant]`, with `finish_reason` and token
-  usage.
-- **Everything the console says,** plus the debug lines you'd only see with `-v`.
+| File         | What's in it                                                                                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gitlab.log` | every GitLab API request and response                                                                                                                             |
+| `jira.log`   | every Jira request and response                                                                                                                                   |
+| `sonar.log`  | every SonarQube request and response                                                                                                                              |
+| `llm.log`    | every LLM request and response: the prompt as `[system]` / `[user]` blocks with real line breaks, the reply as `[assistant]` with `finish_reason` and token usage |
+| `run.log`    | everything the console says, plus the `-v` debug lines, plus one index line per API call, e.g. `HTTP  #7 jira GET …/issue/BANK-12 → 200 in 85 ms [jira.log]`      |
+
+A file only appears if that service was used (a `review-local` run has just `llm.log` and `run.log`).
+
+- **Each call** is one block in its service's file: method, full URL, status, time, retries and failures, then the
+  request and response bodies. Call numbers (`#7`) are shared across the files, so an index line in `run.log` leads
+  straight to the full entry.
 - **Secrets are masked everywhere** (`***`): credential headers, and token values wherever they appear.
 - Bodies are capped at `logging.max_body_chars` (20000) each. Set it to `0` for no cap.
 
@@ -91,8 +100,7 @@ mr-reviewer review <mr_url> -v
 `--log-dir <dir>` (or `logging.dir`) changes the folder, which defaults to `./logs` next to `./reviews`. `--no-log`
 (or `logging.enabled = false`) turns the file off.
 
-**The run log contains your company's code and ticket text.** It's created readable only by you (folder `0700`, file
-`0600`). Keep it on your machine like the reports, don't commit it, and don't paste it into any external AI tool.
+**The logs contain your company's code and ticket text.** They're created readable only by you (folders `0700`, files `0600`). Keep it on your machine like the reports, don't commit it, and don't paste it into any external AI tool.
 
 ## Review a merge request
 

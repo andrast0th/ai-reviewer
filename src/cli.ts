@@ -210,7 +210,7 @@ export async function main(io: Io): Promise<number> {
         log.debug(
           `mr-reviewer ${VERSION} on Node ${io.nodeVersion}: ${command} ${positionals.slice(1).join(" ")}`,
         );
-        log.info(`log: ${runLog.path}`);
+        log.info(`logs: ${runLog.path}`);
       } catch (err) {
         sink.off();
         log.warn(`could not create the run log, continuing without it: ${(err as Error).message}`);

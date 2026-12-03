@@ -487,10 +487,12 @@ describe("mr-reviewer review-local", () => {
   });
 
   describe("run log and prompt previews", () => {
-    const onlyLog = async (dir: string) => {
-      const files = await readdir(dir);
-      assert.equal(files.length, 1);
-      return readFile(path.join(dir, files[0] ?? ""), "utf8");
+    /** The single run folder in `dir`, and a reader for its files. */
+    const onlyRun = async (dir: string) => {
+      const runs = await readdir(dir);
+      assert.equal(runs.length, 1);
+      const folder = path.join(dir, runs[0] ?? "");
+      return { folder, read: (f: string) => readFile(path.join(folder, f), "utf8") };
     };
 
     it("writes every LLM call with readable prompts and replies, secrets masked", async () => {
@@ -499,10 +501,25 @@ describe("mr-reviewer review-local", () => {
       assert.equal(r.code, 0, r.err);
       assert.match(
         r.err,
-        new RegExp(`log: ${dir.replace(/[/.]/g, "\\$&")}/\\d{8}-\\d{6}-review-local\\.log`),
+        new RegExp(`logs: ${dir.replace(/[/.]/g, "\\$&")}/\\d{8}-\\d{6}-review-local\\n`),
       );
-      const log = await onlyLog(dir);
-      assert.match(log, /==== #1 \S+ llm GET https:\/\/llm\.test\/v1\/models → 200/);
+      const { folder, read } = await onlyRun(dir);
+      // A local review talks only to the LLM: no gitlab/jira/sonar files.
+      assert.deepEqual((await readdir(folder)).sort(), ["llm.log", "run.log"]);
+      const log = await read("llm.log");
+      const runLog = await read("run.log");
+      assert.match(log, /==== \S+ #1 llm GET https:\/\/llm\.test\/v1\/models → 200/);
+      assert.match(
+        runLog,
+        /HTTP {2}#\d+ llm POST https:\/\/llm\.test\/v1\/chat\/completions → 200 in \d+ ms \[llm\.log\]/,
+      );
+      assert.match(runLog, /INFO {2}\[1\/2\]|INFO {2}\[2\/2\]/, "console lines are in run.log");
+      assert.match(
+        runLog,
+        /DEBUG llm → \[user\] Review the change to/,
+        "debug lines are kept even without -v",
+      );
+      assert.ok(!runLog.includes("sk-test"), "the API key never appears");
       assert.match(
         log,
         /llm POST https:\/\/llm\.test\/v1\/chat\/completions → 200 in \d+ ms\n---- request headers: Accept: application\/json; Authorization: \*\*\*; Content-Type: application\/json/,
@@ -514,12 +531,6 @@ describe("mr-reviewer review-local", () => {
       assert.match(
         log,
         /---- response body \(\d+ chars\)\nfinish_reason=stop\n\[assistant\]\nHere is my review:/,
-      );
-      assert.match(log, /INFO {2}\[1\/2\]|INFO {2}\[2\/2\]/, "console lines are in the file too");
-      assert.match(
-        log,
-        /DEBUG llm → \[user\] Review the change to/,
-        "debug lines are kept even without -v",
       );
       assert.ok(!log.includes("sk-test"), "the API key never appears");
     });
@@ -545,7 +556,7 @@ describe("mr-reviewer review-local", () => {
       const r = await run(["--no-log", "--log-dir", dir]);
       assert.equal(r.code, 0, r.err);
       await assert.rejects(readdir(dir));
-      assert.ok(!r.err.includes("log: "));
+      assert.ok(!r.err.includes("logs: "));
     });
   });
 

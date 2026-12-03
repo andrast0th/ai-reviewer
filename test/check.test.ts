@@ -101,25 +101,54 @@ describe("mr-reviewer check", () => {
       fakeFetch(routes()),
     );
     assert.equal(r.code, 0, r.err + r.out);
-    const [file] = await readdir(logDir);
-    const log = await readFile(path.join(logDir, file ?? ""), "utf8");
-    for (const call of [
-      "llm GET https://llm.test/v1/models → 200",
-      "llm POST https://llm.test/v1/chat/completions → 200",
-      "gitlab GET https://gitlab.test/api/v4/user → 200",
-      "gitlab GET https://gitlab.test/api/v4/personal_access_tokens/self → 200",
-      "jira GET https://jira.test/rest/api/2/myself → 200",
-      "sonar GET https://sonar.test/api/server/version → 200",
-    ]) {
-      assert.ok(log.includes(call), `missing: ${call}`);
+    const [runDir] = await readdir(logDir);
+    const folder = path.join(logDir, runDir ?? "");
+    assert.match(runDir ?? "", /^\d{8}-\d{6}-check$/);
+    assert.deepEqual((await readdir(folder)).sort(), [
+      "gitlab.log",
+      "jira.log",
+      "llm.log",
+      "run.log",
+      "sonar.log",
+    ]);
+    const read = (f: string) => readFile(path.join(folder, f), "utf8");
+    const expected: Record<string, string[]> = {
+      "llm.log": [
+        "llm GET https://llm.test/v1/models → 200",
+        "llm POST https://llm.test/v1/chat/completions → 200",
+      ],
+      "gitlab.log": [
+        "gitlab GET https://gitlab.test/api/v4/user → 200",
+        "gitlab GET https://gitlab.test/api/v4/personal_access_tokens/self → 200",
+      ],
+      "jira.log": ["jira GET https://jira.test/rest/api/2/myself → 200"],
+      "sonar.log": ["sonar GET https://sonar.test/api/server/version → 200"],
+    };
+    const index = await read("run.log");
+    for (const [file, calls] of Object.entries(expected)) {
+      const text = await read(file);
+      for (const call of calls) {
+        assert.ok(text.includes(call), `${file} is missing: ${call}`);
+        assert.ok(index.includes(call) && index.includes(`[${file}]`), `run.log indexes ${call}`);
+      }
+      for (const other of Object.keys(expected).filter((f) => f !== file)) {
+        assert.ok(
+          !text.includes(`${other.replace(".log", "")} GET`),
+          `${file} has only its own calls`,
+        );
+      }
     }
-    assert.match(log, /PRIVATE-TOKEN: \*\*\*/);
-    assert.match(log, /"username": "test\.user"/, "response bodies are there");
-    for (const secret of Object.values(ENV)) assert.ok(!log.includes(secret), `leaked ${secret}`);
-    assert.ok(
-      !log.includes(Buffer.from("sonar-secret:").toString("base64")),
-      "basic auth masked too",
-    );
+    assert.match(await read("gitlab.log"), /PRIVATE-TOKEN: \*\*\*/);
+    assert.match(await read("gitlab.log"), /"username": "test\.user"/, "response bodies are there");
+    for (const file of [...Object.keys(expected), "run.log"]) {
+      const text = await read(file);
+      for (const secret of Object.values(ENV))
+        assert.ok(!text.includes(secret), `${file} leaked ${secret}`);
+      assert.ok(
+        !text.includes(Buffer.from("sonar-secret:").toString("base64")),
+        "basic auth masked too",
+      );
+    }
   });
 
   it("reports every service and exits 0 when all pass", async () => {
