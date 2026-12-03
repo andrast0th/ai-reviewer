@@ -54,7 +54,7 @@ src/
   git.ts                # execFile wrappers (never a shell string): clone/fetch over SSH, worktrees, diff
   diff.ts               # unified-diff parser (hunks, old/new line numbers, changed lines)
   text.ts               # small shared text helpers (Markdown fences)
-  commands/             # one module per CLI command (review.ts, reviewLocal.ts, common.ts)
+  commands/             # one module per CLI command (review.ts, reviewLocal.ts, draft.ts, common.ts)
   jira.ts               # Jira DC client: issue (summary, description, type, status, AC field), fields; wiki-markup cleanup
   ticket.ts             # find issue keys, resolve the ticket (fail soft), report cell
   sonar.ts              # read-only: issues + hotspots for MR/branch/main with scope fallback, project-key lookup
@@ -76,7 +76,7 @@ src/
     sources.ts          # turn changed-file lists (local git or GitLab diffs API) into review inputs
   report/
     markdown.ts         # local report with file:line references
-    gitlabDraft.ts      # map findings → draft note positions + summary draft
+    gitlabDraft.ts      # findings → draft note positions, safe bodies, markers, summary
 test/
   fixtures/             # SYNTHETIC repos, diffs, API JSON. Never real company data.
   *.test.ts
@@ -110,6 +110,8 @@ Input is a pasted MR URL, e.g. `https://gitlab.example.com/group/sub/repo/-/merg
    - one **summary draft note**: the overall findings, ticket-intent and missing-test remarks, Sonar context, and the prompt version.
 
    Tag each note with a hidden marker (`<!-- mr-reviewer:<hash> -->`). Before creating, list the existing draft notes (`GET .../draft_notes`) and the MR discussions, and skip markers that are already there, so re-runs don't duplicate. Then print the MR URL and tell the user to review and submit in GitLab.
+
+   Implementation (`report/gitlabDraft.ts`, `commands/draft.ts`): the report is written first. The token must have the `api` scope (checked via `personal_access_tokens/self` before anything else). **Anchoring:** an added line inside the finding's range, else the nearest added line within 3 lines ("about line N"), else an unchanged line inside the range with both `old_line` and `new_line`; otherwise the finding goes into the summary, as does any inline note GitLab rejects (400/422). **Markers:** inline = hash of file + category + normalised snippet (stable across line shifts and rewording), summary = hash of `head_sha` (one summary per pushed version). **Safety:** all model/Jira/Sonar text is passed through `safeText`: lines starting with `/` are escaped (no quick actions such as `/merge` or `/approve` on submit), `@mentions` are broken with a zero-width space (no notifications), and HTML comments are stripped (no fake markers). **Confirmation:** the full text of every note is shown, then `[y/N]`; only an explicit yes on an interactive terminal counts. With no TTY it creates nothing, and there is deliberately no `--yes`. Drafts are created one by one with no automatic retry. `test/safety.test.ts` scans `src/` to keep it that way: no publish endpoints, and writes only to `draft_notes` and the LLM.
 
 ### Finding schema
 
@@ -242,7 +244,7 @@ Without `--draft`, nothing is written to GitLab. Install locally with `npm link`
 5. **Verification and cross-file passes** (including intent-mismatch and missing-tests), near-duplicate merging, ranking, `--no-verify`.
 6. **Neighbours and repomix `--compress`**, plus a token budget that drops layers (conventions file included).
 7. **Sonar:** fetch known issues (done, read-only); the optional local scan (`--sonar-scan`) waits for the edition to be confirmed.
-8. **`--draft`:** GitLab draft notes (inline + summary), preview and confirm, duplicate markers, never publish.
+8. **`--draft`:** GitLab draft notes (inline + summary), preview and confirm, duplicate markers, never publish. Done.
 
 Each milestone ends with `npm run check` passing and an updated README section.
 

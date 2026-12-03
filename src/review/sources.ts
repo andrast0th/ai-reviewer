@@ -61,7 +61,7 @@ export async function collectFiles(
       });
       continue;
     }
-    files.push({ path, diff, content: await repo.showFile(head, path) });
+    files.push({ path, oldPath: cf.oldPath, diff, content: await repo.showFile(head, path) });
   }
   return { files, skipped };
 }

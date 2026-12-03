@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { defaultIo, type Io, main } from "../src/cli.ts";
+import { defaultIo, type Io, main, terminalConfirm } from "../src/cli.ts";
+import type { ConfirmFn } from "../src/commands/draft.ts";
 import { type GitRunner, runGit } from "../src/git.ts";
 import {
   fakeFetch,
@@ -146,12 +147,14 @@ describe("mr-reviewer review <mr_url>", () => {
   async function run(
     argv: string[],
     f = fakeFetch(routes()),
-    opts: { config?: string; env?: Record<string, string> } = {},
+    opts: { config?: string; env?: Record<string, string>; confirm?: ConfirmFn } = {},
   ) {
     const out: string[] = [];
     const err: string[] = [];
     const io: Io = {
       ...defaultIo(),
+      // Tests never prompt: the default answers "no" unless a test passes its own.
+      confirm: opts.confirm ?? (async () => false),
       argv: [...argv, "--config", opts.config ?? cfgPath, "--out", path.join(root, "reviews")],
       env: { LLM_API_KEY: "sk-test", GITLAB_TOKEN: "glpat-test", ...opts.env },
       stdout: (s) => out.push(s),
@@ -381,6 +384,191 @@ describe("mr-reviewer review <mr_url>", () => {
       });
       assert.equal(r.code, 2);
       assert.match(r.err, /--ticket must be a Jira key/);
+    });
+  });
+
+  describe("--draft", () => {
+    const DRAFTS = `${API}/projects/321/merge_requests/7/draft_notes`;
+    const DISCUSSIONS = `${API}/projects/321/merge_requests/7/discussions`;
+
+    /** A GitLab that remembers the draft notes it was given. */
+    function gitlabWithDrafts(over: Record<string, unknown> = {}) {
+      const drafts: Array<{ note: string; position?: Record<string, unknown> }> = [];
+      const f = fakeFetch(
+        routes({
+          [`GET ${DRAFTS}`]: () => ({ json: drafts.map((d, i) => ({ id: i + 1, note: d.note })) }),
+          [`POST ${DRAFTS}`]: (c: RecordedCall) => {
+            drafts.push(c.body as { note: string; position?: Record<string, unknown> });
+            return { status: 201, json: { id: drafts.length } };
+          },
+          [`GET ${DISCUSSIONS}`]: { json: [], headers: { "x-next-page": "" } },
+          ...over,
+        }),
+      );
+      return { f, drafts };
+    }
+
+    const yes = () => {
+      const seen: string[] = [];
+      const fn: ConfirmFn = async (preview, question) => {
+        seen.push(preview, question);
+        return true;
+      };
+      return { fn, seen };
+    };
+
+    const neverPublishes = (f: { calls: RecordedCall[] }) => {
+      for (const c of f.calls) {
+        assert.ok(!c.url.pathname.includes("publish"), `never publishes: ${c.url.pathname}`);
+        if (c.url.hostname === "gitlab.test" && c.method !== "GET") {
+          assert.equal(
+            c.url.pathname,
+            "/api/v4/projects/321/merge_requests/7/draft_notes",
+            "only draft notes are written",
+          );
+        }
+      }
+    };
+
+    it("previews, asks, then creates inline + summary draft notes", async () => {
+      const { f, drafts } = gitlabWithDrafts();
+      const confirm = yes();
+      const r = await run(["review", MR_URL, "--draft"], f, { confirm: confirm.fn });
+      assert.equal(r.code, 0, r.err);
+      neverPublishes(f);
+
+      assert.equal(drafts.length, 2);
+      const [inline, summary] = drafts;
+      assert.deepEqual(inline?.position, {
+        position_type: "text",
+        base_sha: shas.base,
+        start_sha: shas.base,
+        head_sha: shas.head,
+        old_path: "src/main/java/com/acme/bank/Ledger.java",
+        new_path: "src/main/java/com/acme/bank/Ledger.java",
+        new_line: 15,
+      });
+      assert.match(
+        inline?.note ?? "",
+        /^\*\*HIGH · bug\*\* · _mr-reviewer \(AI\), please double-check_\n\nOff by one/,
+      );
+      assert.match(inline?.note ?? "", /<!-- mr-reviewer:[0-9a-f]{12} -->$/);
+      assert.equal(summary?.position, undefined);
+      assert.match(summary?.note ?? "", /^### mr-reviewer: AI review\n\n1 inline comment\(s\)/);
+
+      // The human saw exactly what was created, then the question.
+      assert.ok(confirm.seen[0]?.includes(inline?.note ?? "-"));
+      assert.ok(confirm.seen[0]?.includes(summary?.note ?? "-"));
+      assert.match(
+        confirm.seen[1] ?? "",
+        /^Create 2 draft note\(s\) on https:\/\/gitlab\.test\/acme\/payments\/bank\/-\/merge_requests\/7\? They stay private until you submit/,
+      );
+      assert.match(
+        r.err,
+        /created 2 draft note\(s\)\. They are private to you: open .* press "Submit review"/,
+      );
+      assert.match(
+        r.out,
+        /acme-payments-bank-7-[0-9a-f]{8}\.md/,
+        "the local report is still written",
+      );
+    });
+
+    it("doesn't duplicate notes on a re-run and doesn't ask again", async () => {
+      const { f, drafts } = gitlabWithDrafts();
+      await run(["review", MR_URL, "--draft"], f, { confirm: yes().fn });
+      assert.equal(drafts.length, 2);
+      const again = yes();
+      const r = await run(["review", MR_URL, "--draft"], f, { confirm: again.fn });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(drafts.length, 2, "nothing new");
+      assert.equal(again.seen.length, 0, "no question when there is nothing to create");
+      assert.match(r.err, /everything is already on the merge request \(2 note\(s\)\)/);
+    });
+
+    it("also skips notes that were already submitted (found in discussions)", async () => {
+      const first = gitlabWithDrafts();
+      await run(["review", MR_URL, "--draft"], first.f, { confirm: yes().fn });
+      const submitted = first.drafts.map((d) => ({ notes: [{ body: d.note }] }));
+      const { f, drafts } = gitlabWithDrafts({
+        [`GET ${DISCUSSIONS}`]: { json: submitted, headers: { "x-next-page": "" } },
+      });
+      await run(["review", MR_URL, "--draft"], f, { confirm: yes().fn });
+      assert.equal(drafts.length, 0);
+    });
+
+    it("creates nothing when you say no (or there is no terminal)", async () => {
+      const { f, drafts } = gitlabWithDrafts();
+      const r = await run(["review", MR_URL, "--draft"], f, { confirm: async () => false });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(drafts.length, 0);
+      assert.ok(!f.calls.some((c) => c.method === "POST" && c.url.hostname === "gitlab.test"));
+      assert.match(r.err, /cancelled, nothing was created/);
+    });
+
+    it("moves a note GitLab can't place into the summary", async () => {
+      const store: string[] = [];
+      const { f } = gitlabWithDrafts({
+        [`POST ${DRAFTS}`]: (c: RecordedCall) => {
+          const b = c.body as { note: string; position?: unknown };
+          if (b.position)
+            return { status: 400, json: { message: { base: ["line_code can't be blank"] } } };
+          store.push(b.note);
+          return { status: 201, json: { id: 1 } };
+        },
+      });
+      const r = await run(["review", MR_URL, "--draft"], f, { confirm: yes().fn });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(store.length, 1);
+      assert.match(
+        store[0] ?? "",
+        /0 inline comment\(s\), 0 remark\(s\) about the change as a whole, 1 finding\(s\) listed below/,
+      );
+      assert.match(
+        store[0] ?? "",
+        /- `src\/main\/java\/com\/acme\/bank\/Ledger\.java:15` \*\*HIGH · bug:\*\* Off by one/,
+      );
+      assert.match(
+        r.err,
+        /could not attach a note at src\/main\/java\/com\/acme\/bank\/Ledger\.java:15 \(400\)/,
+      );
+    });
+
+    it("needs the api scope, and stops before creating anything", async () => {
+      const { f, drafts } = gitlabWithDrafts({
+        [`GET ${API}/personal_access_tokens/self`]: { json: { scopes: ["read_api"] } },
+      });
+      const confirm = yes();
+      const r = await run(["review", MR_URL, "--draft"], f, { confirm: confirm.fn });
+      assert.equal(r.code, 3);
+      assert.match(
+        r.err,
+        /--draft needs a GitLab token with the `api` scope \(this one has: read_api\)/,
+      );
+      assert.equal(drafts.length, 0);
+      assert.equal(confirm.seen.length, 0);
+    });
+
+    it("only works with review", async () => {
+      for (const argv of [
+        ["context", MR_URL, "--draft"],
+        ["review-local", root, "--draft"],
+      ]) {
+        const r = await run(argv);
+        assert.equal(r.code, 2);
+        assert.match(r.err, /--draft only works with `review <mr_url>`/);
+      }
+    });
+
+    it("refuses to confirm without a terminal", async () => {
+      // node --test runs without a TTY on stdin, like a script or CI would.
+      const saved = process.stderr.write.bind(process.stderr);
+      process.stderr.write = (() => true) as typeof process.stderr.write;
+      try {
+        assert.equal(await terminalConfirm("preview", "go? "), false);
+      } finally {
+        process.stderr.write = saved;
+      }
     });
   });
 

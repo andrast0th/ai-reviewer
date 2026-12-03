@@ -4,7 +4,7 @@ A local CLI that reviews GitLab merge requests with the company's internal, self
 Code goes only to the internal LLM; nothing is sent to third parties. See `CLAUDE.md` for the
 full design.
 
-Status: **milestone 7**: `check`, `review <mr_url>`, `review-local` and `context`, with Jira ticket intent, SonarQube's known issues, related-code signatures, a cross-file pass and a verification pass. Nothing is written to GitLab yet (draft reviews come in milestone 8).
+Status: **milestone 8** (all planned milestones): `check`, `review <mr_url>`, `review-local` and `context`, with Jira ticket intent, SonarQube's known issues, related-code signatures, a cross-file pass and a verification pass. With `--draft`, it creates a private draft review on the MR that you check and submit yourself.
 
 ## Requirements
 
@@ -96,6 +96,31 @@ mr-reviewer context https://gitlab.example.com/group/repo/-/merge_requests/123 -
 ```
 
 This writes `./reviews/<group-repo>-<iid>-<sha>.prompts.md`. It contains code, so keep it local.
+
+## Draft review on GitLab (`--draft`)
+
+```bash
+mr-reviewer review https://gitlab.example.com/group/repo/-/merge_requests/123 --draft
+```
+
+After the review (and after writing the local report), the tool prepares a **pending review** on the MR:
+
+- **One inline draft note per finding.** It's attached to a changed line inside the finding, else the nearest changed
+  line within 3 lines (marked "about line N"), else an unchanged line shown in the diff.
+- **One summary draft note** with the remarks about the change as a whole, findings that couldn't be attached to a
+  line, and the ticket, SonarQube, model and prompt version.
+
+It prints every note exactly as it will be created and asks `[y/N]`. Only an explicit yes on an interactive terminal
+creates anything. There's no `--yes`, and run without a terminal it creates nothing. Draft notes are **visible only to
+you**: open the MR in GitLab, read them, edit or delete any, and press **Submit review** yourself. The tool never
+publishes drafts and never posts regular comments.
+
+- **Needs** a `GITLAB_TOKEN` with the `api` scope (checked first; `read_api` is enough for everything else).
+- **Re-runs don't duplicate.** Each note carries a hidden marker, and notes already on the MR (as drafts or
+  submitted) are skipped. A new push gets a new summary.
+- **Safe text:** model-written text can't trigger GitLab quick actions (a line like `/merge` or `/approve` is
+  escaped), `@mentions` won't notify anyone, and hidden markers can't be faked.
+- **If GitLab refuses a line** (it isn't in its version of the diff), that finding goes into the summary instead.
 
 ## How a review works
 

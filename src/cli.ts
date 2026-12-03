@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { checksPassed, formatChecks, runChecks } from "./check.ts";
+import type { ConfirmFn } from "./commands/draft.ts";
 import { dumpContext, type MrDeps, reviewMr } from "./commands/review.ts";
 import { reviewLocal } from "./commands/reviewLocal.ts";
 import { loadConfig, resolveConfigPath } from "./config.ts";
@@ -27,7 +29,7 @@ import {
 import type { SshRunner } from "./ssh.ts";
 import { TICKET_KEY_RE } from "./ticket.ts";
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 
 const USAGE = `Usage: mr-reviewer <command> [options]
 
@@ -47,6 +49,8 @@ Review options:
   --no-verify           Skip the verification pass (one extra LLM call per finding)
   --sonar               Use SonarQube's known issues (also on with sonar.enabled = true)
   --sonar-project <KEY> SonarQube project key (default: sonar-project.properties, then the template)
+  --draft               review only: after a preview and your yes, create a private draft review on the MR
+                        (inline + summary notes). You submit it in GitLab; nothing is ever published.
 
 Global options:
   --config <path>   Config file (default: $MR_REVIEWER_CONFIG or ~/.config/mr-reviewer/config.toml)
@@ -74,7 +78,27 @@ export interface Io {
   git?: GitRunner;
   /** Override how ssh runs (tests). */
   ssh?: SshRunner;
+  /** Show a preview and ask the human yes/no (the --draft confirmation). */
+  confirm: ConfirmFn;
 }
+
+/** Interactive yes/no on the terminal. Refuses (returns false) when stdin isn't a TTY. */
+export const terminalConfirm: ConfirmFn = async (preview, question) => {
+  process.stderr.write(`\n${preview}\n`);
+  if (!process.stdin.isTTY) {
+    process.stderr.write(
+      "Not an interactive terminal, so there is no one to confirm: nothing was created.\n",
+    );
+    return false;
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = (await rl.question(question)).trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
+};
 
 export function defaultIo(): Io {
   return {
@@ -87,6 +111,7 @@ export function defaultIo(): Io {
     nodeVersion: process.version,
     execFile: defaultExecFile,
     network: defaultNetworkDeps(process.env),
+    confirm: terminalConfirm,
     reexec: (plan) =>
       new Promise((resolve) => {
         const script = process.argv[1] ?? "";
@@ -142,6 +167,11 @@ export async function main(io: Io): Promise<number> {
         "--sonar-scan is not available yet: it writes an analysis to SonarQube and needs the edition confirmed first (run `mr-reviewer check`). --sonar reads existing results.",
       );
     }
+    if (values.draft && command !== "review") {
+      throw new UsageError(
+        "--draft only works with `review <mr_url>` (it creates a draft review on that MR)",
+      );
+    }
     const ticketOverride = values.ticket?.trim().toUpperCase();
     if (ticketOverride !== undefined && !TICKET_KEY_RE.test(ticketOverride)) {
       throw new UsageError(`--ticket must be a Jira key like BANK-12, not '${values.ticket}'`);
@@ -185,6 +215,8 @@ export async function main(io: Io): Promise<number> {
         sonarToken: secrets.SONAR_TOKEN?.value,
         apiKey: secrets.LLM_API_KEY?.value ?? "",
         toolVersion: VERSION,
+        draft: values.draft ?? false,
+        confirm: io.confirm,
       };
       if (io.fetch) deps.fetch = io.fetch;
       if (io.git) deps.git = io.git;
@@ -203,6 +235,12 @@ export async function main(io: Io): Promise<number> {
       log.info(
         `${res.findings} finding(s)${res.failedFiles ? `, ${res.failedFiles} file(s) failed` : ""}`,
       );
+      const d = res.draft;
+      if (d && d.created > 0) {
+        log.info(
+          `created ${d.created} draft note(s)${d.alreadyThere ? ` (${d.alreadyThere} already there)` : ""}. They are private to you: open ${res.mrUrl}, check them, edit or delete any, then press "Submit review".`,
+        );
+      }
       io.stdout(`${res.reportPath}\n`);
       return ExitCode.Ok;
     }
@@ -275,6 +313,7 @@ function parse(argv: readonly string[]) {
       sonar: { type: "boolean" },
       "sonar-project": { type: "string" },
       "sonar-scan": { type: "boolean" },
+      draft: { type: "boolean" },
     },
   });
 }

@@ -209,4 +209,69 @@ export class GitlabClient {
     }
     throw new GitlabShapeError(`merge request has more than ${MAX_PAGES * PER_PAGE} changed files`);
   }
+
+  // ---------------------------------------------------------- draft review (milestone 8)
+  //
+  // Only draft notes are ever created. There is deliberately no method that publishes drafts
+  // (draft_notes/:id/publish, draft_notes/bulk_publish) or creates notes/discussions: the user
+  // reviews the drafts in GitLab and submits them.
+
+  /** Bodies of the current user's pending draft notes on the MR. */
+  async draftNoteBodies(projectId: number, iid: number): Promise<string[]> {
+    const b = await this.http.getJson(`projects/${projectId}/merge_requests/${iid}/draft_notes`);
+    return Array.isArray(b) ? b.filter(isRecord).map((d) => str(d, "note")) : [];
+  }
+
+  /** Bodies of every note in every discussion on the MR, following pagination. */
+  async discussionNoteBodies(projectId: number, iid: number): Promise<string[]> {
+    const out: string[] = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const { body, headers } = await this.http.getJsonWithHeaders(
+        `projects/${projectId}/merge_requests/${iid}/discussions`,
+        { query: { page, per_page: PER_PAGE } },
+      );
+      const list = Array.isArray(body) ? body.filter(isRecord) : [];
+      for (const d of list) {
+        const notes = Array.isArray(d.notes) ? d.notes.filter(isRecord) : [];
+        out.push(...notes.map((n) => str(n, "body")));
+      }
+      const next = headers.get("x-next-page");
+      if (next !== null ? next === "" : list.length < PER_PAGE) break;
+    }
+    return out;
+  }
+
+  /**
+   * Create one draft note (private to the token's user until they submit the review in
+   * GitLab). Never retried automatically, so a timeout can't create it twice.
+   */
+  async createDraftNote(
+    projectId: number,
+    iid: number,
+    note: string,
+    position?: DraftPosition,
+  ): Promise<number | undefined> {
+    const body: Record<string, unknown> = { note };
+    if (position) body.position = position;
+    const b = await this.http.postJson(
+      `projects/${projectId}/merge_requests/${iid}/draft_notes`,
+      body,
+      { retry: false },
+    );
+    return isRecord(b) && typeof b.id === "number" ? b.id : undefined;
+  }
+}
+
+/** GitLab's text diff position for an inline note. */
+export interface DraftPosition {
+  position_type: "text";
+  base_sha: string;
+  start_sha: string;
+  head_sha: string;
+  old_path: string;
+  new_path: string;
+  /** Set for added and unchanged lines. */
+  new_line?: number;
+  /** Set for removed and unchanged lines. */
+  old_line?: number;
 }

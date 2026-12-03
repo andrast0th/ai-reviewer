@@ -25,6 +25,7 @@ import {
 } from "../ticket.ts";
 import { syncMrRepo } from "../workspace.ts";
 import { createLlm, detectContext, knownByFile, relatedFor, sonarFor } from "./common.ts";
+import { type ConfirmFn, type DraftOutcome, postDraftReview } from "./draft.ts";
 
 export interface MrDeps {
   cfg: Config;
@@ -37,6 +38,10 @@ export interface MrDeps {
   sonarFlag?: boolean;
   sonarProject?: string | undefined;
   sonarToken?: string | undefined;
+  /** --draft: create a pending GitLab review after confirmation. */
+  draft?: boolean;
+  /** Asks the human; required for --draft. */
+  confirm?: ConfirmFn;
   apiKey: string;
   toolVersion: string;
   fetch?: FetchFn;
@@ -48,6 +53,7 @@ export interface LoadedMr extends CollectedFiles {
   ref: MrRef;
   project: GitlabProject;
   mr: MergeRequest;
+  client: GitlabClient;
   intent: Intent;
   ticket: TicketResult;
   related: RelatedContext;
@@ -131,7 +137,7 @@ export async function loadMr(refArgs: readonly string[], deps: MrDeps): Promise<
     log: deps.log,
     fetch: deps.fetch,
   });
-  return { ref, project, mr, intent, ticket, related, sonar, ...collected };
+  return { ref, project, mr, client, intent, ticket, related, sonar, ...collected };
 }
 
 export interface ReviewArgs {
@@ -145,6 +151,9 @@ export interface ReviewOutcome {
   reportPath: string;
   findings: number;
   failedFiles: number;
+  /** Set when --draft was given. */
+  draft?: DraftOutcome;
+  mrUrl: string;
 }
 
 export async function reviewMr(args: ReviewArgs, deps: MrDeps): Promise<ReviewOutcome> {
@@ -214,7 +223,38 @@ export async function reviewMr(args: ReviewArgs, deps: MrDeps): Promise<ReviewOu
   await mkdir(args.outDir, { recursive: true });
   const reportPath = mrReportPath(args.outDir, project.pathWithNamespace, mr.iid, refs.headSha);
   await writeFile(reportPath, report, "utf8");
-  return { reportPath, findings: result.findings.length, failedFiles: result.failed.length };
+  const mrUrl = mr.webUrl || `${project.webUrl}/-/merge_requests/${mr.iid}`;
+  const outcome: ReviewOutcome = {
+    reportPath,
+    findings: result.findings.length,
+    failedFiles: result.failed.length,
+    mrUrl,
+  };
+
+  // The local report is always written first, so nothing is lost if posting is cancelled.
+  if (deps.draft) {
+    if (!deps.confirm) throw new ConfigError("--draft needs an interactive confirmation");
+    outcome.draft = await postDraftReview({
+      client: loaded.client,
+      projectId: project.id,
+      iid: mr.iid,
+      mrUrl,
+      refs,
+      files: loaded.files,
+      findings: result.findings,
+      general: result.general,
+      summary: {
+        ticketNote: ticketCell(loaded.ticket),
+        sonarNote: loaded.sonar.note,
+        model: cfg.llm.model,
+        promptVersion: PROMPT_VERSION,
+        toolVersion: deps.toolVersion,
+      },
+      confirm: deps.confirm,
+      log,
+    });
+  }
+  return outcome;
 }
 
 /**

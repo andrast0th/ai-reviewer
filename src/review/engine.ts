@@ -23,6 +23,8 @@ import { verifyFindings } from "./verify.ts";
 /** A changed file ready for review: its parsed diff and its full content after the change. */
 export interface ReviewFile {
   path: string;
+  /** Path before the change; differs from `path` for renames. Defaults to `path`. */
+  oldPath?: string;
   diff: FileDiff;
   content: string;
 }
