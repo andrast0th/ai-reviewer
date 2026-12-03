@@ -4,7 +4,7 @@ A local CLI that reviews GitLab merge requests with the company's internal, self
 Code goes only to the internal LLM; nothing is sent to third parties. See `CLAUDE.md` for the
 full design.
 
-Status: **milestone 6**: `check`, `review <mr_url>`, `review-local` and `context`, with Jira ticket intent, related-code signatures, a cross-file pass and a verification pass. Nothing is written to GitLab yet (draft reviews come in milestone 8).
+Status: **milestone 7**: `check`, `review <mr_url>`, `review-local` and `context`, with Jira ticket intent, SonarQube's known issues, related-code signatures, a cross-file pass and a verification pass. Nothing is written to GitLab yet (draft reviews come in milestone 8).
 
 ## Requirements
 
@@ -154,6 +154,26 @@ criteria. The model can then flag code that contradicts the ticket (`intent-mism
 - Jira is optional. If there's no key, no token, or Jira fails, the review still runs, and the report's Ticket row
   (plus a note) says why. The tool only ever reads from Jira.
 - `mr-reviewer check` confirms that the acceptance-criteria field exists.
+
+## SonarQube
+
+With `--sonar` (or `sonar.enabled = true`), a `[sonar]` section and `SONAR_TOKEN`, a review first asks SonarQube which
+open issues and security hotspots it already has on the changed files. The model is told about them, so it doesn't
+repeat them, and any model finding at the same spot with similar wording is dropped. The report lists them in a
+**SonarQube** section and counts the dropped duplicates in Stats. This is read-only: the tool only reads existing
+analysis results.
+
+- **Which analysis:** for an MR, the merge request analysis, then the source branch, then the main branch. For
+  `review-local`, the branch, then the main branch. The first one the server has is used, and the report says which.
+  Community Edition only has the main branch; `mr-reviewer check` shows the edition.
+- **Project key:** `--sonar-project KEY`, then `sonar.projectKey` from `sonar-project.properties` in the reviewed
+  repo, then `sonar.project_key_template` (placeholders: `{path}`, `{path_underscore}`, `{project}`, `{namespace}`
+  from the GitLab path, e.g. `"{path_underscore}"`).
+- **If something's missing** (no `[sonar]` section, no token, no key, no analysis, or an error), the review runs
+  without Sonar and the report says why.
+- **`--sonar-scan` is not available yet.** Running `sonar-scanner` uploads a new analysis to the server, and on
+  Community Edition a branch scan would replace the main branch's results. It stays off until the edition is
+  confirmed.
 
 ## Review a local branch
 

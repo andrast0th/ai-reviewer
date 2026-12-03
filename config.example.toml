@@ -25,7 +25,10 @@ projects = []                    # optional allowlist of project keys, e.g. ["BA
 # Optional.
 [sonar]
 url = "https://sonar.example.com"
-enabled = false
+enabled = false               # true = fetch known issues on every review (or pass --sonar)
+# Project key lookup: --sonar-project, then sonar-project.properties in the repo, then this template.
+# Placeholders: {path} {path_underscore} {project} {namespace} (from the GitLab project path).
+project_key_template = ""
 
 [review]
 max_findings = 10

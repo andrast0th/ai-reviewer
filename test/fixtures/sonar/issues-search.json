@@ -1,0 +1,41 @@
+{
+  "total": 3,
+  "p": 1,
+  "ps": 500,
+  "paging": { "pageIndex": 1, "pageSize": 500, "total": 3 },
+  "issues": [
+    {
+      "key": "AX-1",
+      "rule": "java:S2259",
+      "severity": "MAJOR",
+      "component": "acme_bank:src/main/java/com/acme/bank/Ledger.java",
+      "project": "acme_bank",
+      "line": 15,
+      "message": "A \"IndexOutOfBoundsException\" could be thrown; index size() is out of bounds for this list.",
+      "type": "BUG",
+      "status": "OPEN"
+    },
+    {
+      "key": "AX-2",
+      "rule": "java:S1135",
+      "component": "acme_bank:src/main/java/com/acme/bank/Ledger.java",
+      "project": "acme_bank",
+      "line": 3,
+      "message": "Complete the task associated to this TODO comment.",
+      "impacts": [
+        { "softwareQuality": "MAINTAINABILITY", "severity": "LOW" },
+        { "softwareQuality": "RELIABILITY", "severity": "MEDIUM" }
+      ],
+      "status": "OPEN"
+    },
+    {
+      "key": "AX-3",
+      "rule": "java:S100",
+      "severity": "MINOR",
+      "component": "other_project:src/Other.java",
+      "line": 1,
+      "message": "Belongs to another project.",
+      "type": "CODE_SMELL"
+    }
+  ]
+}

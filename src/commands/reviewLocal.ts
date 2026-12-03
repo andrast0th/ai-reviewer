@@ -16,7 +16,7 @@ import {
   ticketCell,
   ticketIntent,
 } from "../ticket.ts";
-import { createLlm, detectContext, relatedFor } from "./common.ts";
+import { createLlm, detectContext, knownByFile, relatedFor, sonarFor } from "./common.ts";
 
 export interface ReviewLocalArgs {
   repoDir: string;
@@ -37,6 +37,10 @@ export interface ReviewLocalDeps {
   jiraToken?: string | undefined;
   /** --ticket: use this Jira key instead of searching the branch and commits. */
   ticketOverride?: string | undefined;
+  /** --sonar, --sonar-project, SONAR_TOKEN */
+  sonarFlag?: boolean;
+  sonarProject?: string | undefined;
+  sonarToken?: string | undefined;
 }
 
 export interface ReviewLocalOutcome {
@@ -71,6 +75,21 @@ export async function reviewLocal(
   };
 
   const related = await relatedFor(repo, change.headSha, change.files, cfg, log);
+  const sonar = await sonarFor(cfg, {
+    flag: deps.sonarFlag ?? false,
+    projectOverride: deps.sonarProject,
+    token: deps.sonarToken,
+    repo,
+    head: change.headSha,
+    projectPath: undefined,
+    // A local branch has no MR analysis: try its branch analysis, then the main branch.
+    scopes: change.branch
+      ? [{ kind: "branch", name: change.branch }, { kind: "main" }]
+      : [{ kind: "main" }],
+    files: change.files.map((f) => f.path),
+    log,
+    fetch: deps.fetch,
+  });
 
   const llm = createLlm(cfg, deps.apiKey, log, deps.fetch);
   const ctx =
@@ -90,6 +109,7 @@ export async function reviewLocal(
     verify: args.verify,
     skipped: change.skipped,
     related,
+    known: knownByFile(sonar),
   });
 
   const warnings: string[] = [];
@@ -98,6 +118,7 @@ export async function reviewLocal(
   if (change.files.length === 0) warnings.push("no reviewable changes between the base and HEAD.");
   if (ticket.warning) warnings.push(ticket.warning);
   warnings.push(...related.notes);
+  if (sonar.warning) warnings.push(sonar.warning);
   const report = renderReport({
     meta: {
       title: `Review of ${change.branch ?? "HEAD"} (local)`,
@@ -106,6 +127,7 @@ export async function reviewLocal(
         ["Base", `\`${args.baseRef}\` (merge-base \`${change.baseSha.slice(0, 12)}\`)`],
         ["Head", `\`${change.branch ?? "HEAD"}\` @ \`${change.headSha.slice(0, 12)}\``],
         ["Ticket", ticketCell(ticket)],
+        ["SonarQube", sonar.note],
       ],
       warnings,
       model: cfg.llm.model,
@@ -117,6 +139,7 @@ export async function reviewLocal(
     },
     findings: result.findings,
     general: result.general,
+    sonar,
     skipped: change.skipped,
     failed: result.failed,
     stats: result.stats,

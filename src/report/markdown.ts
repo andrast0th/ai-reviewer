@@ -2,6 +2,7 @@ import path from "node:path";
 import { languageOf } from "../context/builder.ts";
 import type { FailedFile, ReviewStats, SkippedFile } from "../review/engine.ts";
 import type { GeneralFinding, LocatedFinding } from "../review/findings.ts";
+import { type SonarResult, scopeLabel } from "../sonar.ts";
 import { fence } from "../text.ts";
 
 export interface ReportMeta {
@@ -21,6 +22,8 @@ export interface ReportInput {
   meta: ReportMeta;
   findings: readonly LocatedFinding[];
   general: readonly GeneralFinding[];
+  /** Known SonarQube issues for the changed files, when Sonar was used. */
+  sonar?: SonarResult | undefined;
   skipped: readonly SkippedFile[];
   failed: readonly FailedFile[];
   stats: ReviewStats;
@@ -87,6 +90,8 @@ export function renderReport(r: ReportInput): string {
     );
   }
 
+  out.push(...sonarSection(r.sonar));
+
   if (r.failed.length > 0) {
     out.push("## Review failed for", "");
     for (const f of r.failed) out.push(`- \`${f.path}\`: ${f.reason}`);
@@ -103,7 +108,7 @@ export function renderReport(r: ReportInput): string {
     "",
     `- files reviewed: ${s.filesReviewed} (${s.withoutFullFile} without full-file context, ${s.split} split into parts)`,
     `- LLM requests: ${s.llmCalls}`,
-    `- findings returned by the model: ${s.raw}; dropped as malformed or low-confidence: ${s.invalid}; dropped because the quoted code is not in the file: ${s.unmatchedQuote}; merged as near-duplicates: ${s.merged}`,
+    `- findings returned by the model: ${s.raw}; dropped as malformed or low-confidence: ${s.invalid}; dropped because the quoted code is not in the file: ${s.unmatchedQuote}; merged as near-duplicates: ${s.merged}; dropped as already reported by SonarQube: ${s.knownDuplicates}`,
     `- cross-file pass: ${crossFileLine(s)}`,
     `- verification: ${verifyLine(s)}`,
     `- related code: ${contextLine(s)}`,
@@ -178,4 +183,29 @@ export function mrReportPath(
   suffix = ".md",
 ): string {
   return path.join(outDir, `${slug(projectPath)}-${iid}-${headSha.slice(0, 8)}${suffix}`);
+}
+
+/** Known SonarQube issues and hotspots in the changed files (already flagged elsewhere). */
+function sonarSection(s: SonarResult | undefined): string[] {
+  if (!s?.scope || !s.projectKey) return [];
+  const n = s.issues.length + s.hotspots.length;
+  const out = [
+    `## SonarQube (${n})`,
+    "",
+    `Open issues and security hotspots in the changed files, from \`${s.projectKey}\`, ${scopeLabel(s.scope)}. The model was told about them so it doesn't repeat them.`,
+    "",
+  ];
+  if (n === 0) return [...out, "None.", ""];
+  const at = (file: string, line: number | undefined) => `\`${file}${line ? `:${line}` : ""}\``;
+  const issues = [...s.issues].sort(
+    (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
+  );
+  for (const i of issues)
+    out.push(`- ${at(i.file, i.line)} ${i.severity} ${i.type} \`${i.rule}\`: ${i.message}`);
+  for (const h of s.hotspots) {
+    out.push(
+      `- ${at(h.file, h.line)} security hotspot (${h.probability}${h.category ? `, ${h.category}` : ""}): ${h.message}`,
+    );
+  }
+  return [...out, ""];
 }

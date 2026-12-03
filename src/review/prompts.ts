@@ -6,7 +6,7 @@ import { type Language, languageOf } from "../context/builder.ts";
 import type { ChatMessage } from "../llm.ts";
 import { fence } from "../text.ts";
 
-export const PROMPT_VERSION = "2026-11-27.6";
+export const PROMPT_VERSION = "2026-12-03.1";
 
 /** Sent as a follow-up user message when the model's reply contained no parseable JSON. */
 export const JSON_RETRY_NUDGE =
@@ -115,6 +115,25 @@ export interface PerFileInput {
   related?: ReadonlyArray<{ path: string; reason: string; text: string }>;
   /** The project's conventions file, if configured and it fits. */
   conventions?: string | undefined;
+  /** Issues SonarQube already reports for this file. */
+  known?: readonly KnownIssue[] | undefined;
+}
+
+/** A static-analysis finding the model must not repeat. */
+export interface KnownIssue {
+  line: number | undefined;
+  text: string;
+}
+
+/** At most this many known issues are listed per file. */
+export const MAX_KNOWN_PER_FILE = 25;
+
+export function knownSection(known: readonly KnownIssue[] | undefined): string {
+  if (!known || known.length === 0) return "";
+  const shown = known.slice(0, MAX_KNOWN_PER_FILE);
+  const more = known.length > shown.length ? `\n- … and ${known.length - shown.length} more` : "";
+  const lines = shown.map((k) => `- ${k.line ? `line ${k.line}` : "file"}: ${k.text}`).join("\n");
+  return `\n## Already reported by SonarQube (do not repeat these)\n${lines}${more}\n`;
 }
 
 export function relatedSection(
@@ -165,7 +184,7 @@ ${intentBullet}${hints.length > 0 ? `\nFor ${input.language.name}, pay particula
 - anything a compiler or linter would report
 - problems in unchanged code, unless the change causes or exposes them
 Do not praise the code and do not summarise what it does.
-
+${knownSection(input.known)}
 ## Output
 Return only this JSON object, with no other text:
 {"findings": [{"quote": "...", "severity": "high|medium|low", "category": "${categories}", "issue": "...", "suggestion": "...", "confidence": "high|medium"}]}

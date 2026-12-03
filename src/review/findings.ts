@@ -1,3 +1,5 @@
+import type { KnownIssue } from "./prompts.ts";
+
 export const SEVERITIES = ["high", "medium", "low"] as const;
 export const CATEGORIES = [
   "bug",
@@ -334,4 +336,23 @@ export function normalizeCrossFindings(
     }
   }
   return out;
+}
+
+/** Same place (within 2 lines) and similar wording: the static analyser already says this. */
+export function dropKnownDuplicates(
+  fs: readonly LocatedFinding[],
+  known: ReadonlyMap<string, readonly KnownIssue[]> | undefined,
+): { findings: LocatedFinding[]; dropped: number } {
+  if (!known || known.size === 0) return { findings: [...fs], dropped: 0 };
+  const findings = fs.filter((f) => {
+    const list = known.get(f.file) ?? [];
+    return !list.some(
+      (k) =>
+        k.line !== undefined &&
+        k.line >= f.line - 2 &&
+        k.line <= f.endLine + 2 &&
+        similarity(f.issue, k.text) >= 0.2,
+    );
+  });
+  return { findings, dropped: fs.length - findings.length };
 }

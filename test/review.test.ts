@@ -79,6 +79,7 @@ describe("mr-reviewer review <mr_url>", () => {
     await g("init", "-q", "-b", "main");
     await put("src/main/java/com/acme/bank/Ledger.java", LEDGER_BASE);
     await put("web/gen/client.ts", "export const v = 1;\n");
+    await put("sonar-project.properties", "sonar.projectKey=acme_bank\nsonar.sources=src\n");
     await put(
       "src/main/java/com/acme/bank/Entry.java",
       "package com.acme.bank;\n\npublic record Entry(String id, long amountCents) {\n  public boolean isCredit() {\n    return amountCents > 0;\n  }\n}\n",
@@ -218,6 +219,99 @@ describe("mr-reviewer review <mr_url>", () => {
       prompts[0] ?? "",
       /`src\/main\/java\/com\/acme\/bank\/Entry\.java` \(same package\):\n```java\npublic record Entry\(String id, long amountCents\) \{\n {2}public boolean isCredit\(\) \{ … \}/,
     );
+  });
+
+  describe("with SonarQube", () => {
+    const SONAR = "https://sonar.test/api";
+    let cfgSonar = "";
+    before(async () => {
+      cfgSonar = path.join(root, "config-sonar.toml");
+      await writeFile(
+        cfgSonar,
+        `${await readFile(cfgPath, "utf8")}\n[sonar]\nurl = "https://sonar.test"\n`,
+      );
+    });
+    const sonarRoutes = () =>
+      routes({
+        [`GET ${SONAR}/issues/search`]: { json: fixtureJson("sonar/issues-search.json") },
+        [`GET ${SONAR}/hotspots/search`]: { json: fixtureJson("sonar/hotspots-search.json") },
+      });
+
+    it("tells the model what Sonar knows and drops the model's repeat of it", async () => {
+      const r = await run(["review", MR_URL, "--sonar"], fakeFetch(sonarRoutes()), {
+        config: cfgSonar,
+        env: { SONAR_TOKEN: "squ_test" },
+      });
+      assert.equal(r.code, 0, r.err);
+      const sonarCalls = r.f.calls.filter((c) => c.url.hostname === "sonar.test");
+      assert.equal(sonarCalls[0]?.url.searchParams.get("pullRequest"), "7", "MR analysis first");
+      assert.equal(
+        sonarCalls[0]?.url.searchParams.get("componentKeys"),
+        "acme_bank:src/main/java/com/acme/bank/Ledger.java",
+        "key from sonar-project.properties, only reviewed files",
+      );
+      assert.ok(
+        sonarCalls.every((c) => c.method === "GET"),
+        "read-only",
+      );
+
+      const prompt = chats(r.f)[0] ?? "";
+      assert.match(
+        prompt,
+        /## Already reported by SonarQube \(do not repeat these\)\n- line 3: \[java:S1135\][^\n]*\n- line 9: security hotspot:[^\n]*\n- line 15: \[java:S2259\]/,
+      );
+
+      const md = await readFile(r.out.trim(), "utf8");
+      assert.match(
+        md,
+        /\| SonarQube \| `acme_bank`, merge request analysis \(7\): 2 open issue\(s\), 1 hotspot\(s\) in changed files \|/,
+      );
+      assert.match(
+        md,
+        /## Findings \(0\)/,
+        "the model's off-by-one repeats Sonar's S2259 on line 15",
+      );
+      assert.match(md, /dropped as already reported by SonarQube: 1/);
+      assert.match(md, /## SonarQube \(3\)/);
+      assert.match(
+        md,
+        /- `src\/main\/java\/com\/acme\/bank\/Ledger\.java:15` MAJOR BUG `java:S2259`:/,
+      );
+      assert.match(md, /security hotspot \(MEDIUM, weak-cryptography\)/);
+      assert.ok(!md.includes("Unchanged.java"));
+    });
+
+    it("is off unless asked for, and fails soft when not configured", async () => {
+      const off = await run(["review", MR_URL], fakeFetch(sonarRoutes()), { config: cfgSonar });
+      assert.equal(off.code, 0, off.err);
+      assert.ok(!off.f.calls.some((c) => c.url.hostname === "sonar.test"));
+      assert.match(
+        await readFile(off.out.trim(), "utf8"),
+        /\| SonarQube \| not requested \(--sonar\) \|/,
+      );
+
+      const noCfg = await run(["review", MR_URL, "--sonar"], fakeFetch(sonarRoutes()));
+      assert.equal(noCfg.code, 0, noCfg.err);
+      assert.match(
+        await readFile(noCfg.out.trim(), "utf8"),
+        /> \*\*Note:\*\* --sonar was given but the config has no \[sonar\] section\./,
+      );
+
+      const noToken = await run(["review", MR_URL, "--sonar"], fakeFetch(sonarRoutes()), {
+        config: cfgSonar,
+      });
+      assert.equal(noToken.code, 0, noToken.err);
+      assert.match(await readFile(noToken.out.trim(), "utf8"), /SONAR_TOKEN is not set/);
+    });
+
+    it("refuses --sonar-scan for now", async () => {
+      const r = await run(["review", MR_URL, "--sonar-scan"], fakeFetch(sonarRoutes()), {
+        config: cfgSonar,
+      });
+      assert.equal(r.code, 2);
+      assert.match(r.err, /--sonar-scan is not available yet: it writes an analysis to SonarQube/);
+      assert.equal(r.f.calls.length, 0);
+    });
   });
 
   describe("with Jira", () => {

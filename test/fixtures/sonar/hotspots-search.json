@@ -1,0 +1,25 @@
+{
+  "paging": { "pageIndex": 1, "pageSize": 500, "total": 2 },
+  "hotspots": [
+    {
+      "key": "HS-1",
+      "component": "acme_bank:src/main/java/com/acme/bank/Ledger.java",
+      "project": "acme_bank",
+      "securityCategory": "weak-cryptography",
+      "vulnerabilityProbability": "MEDIUM",
+      "status": "TO_REVIEW",
+      "line": 9,
+      "message": "Make sure this weak hash algorithm is not used in a sensitive context here."
+    },
+    {
+      "key": "HS-2",
+      "component": "acme_bank:src/main/java/com/acme/bank/Unchanged.java",
+      "project": "acme_bank",
+      "securityCategory": "sql-injection",
+      "vulnerabilityProbability": "HIGH",
+      "status": "TO_REVIEW",
+      "line": 4,
+      "message": "Not in the change; must be filtered out."
+    }
+  ]
+}

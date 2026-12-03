@@ -27,7 +27,7 @@ import {
 import type { SshRunner } from "./ssh.ts";
 import { TICKET_KEY_RE } from "./ticket.ts";
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 
 const USAGE = `Usage: mr-reviewer <command> [options]
 
@@ -45,6 +45,8 @@ Review options:
   --out <dir>           Where to write the report (default: ./reviews)
   --ticket <KEY>        Use this Jira issue instead of searching titles, branches and commits
   --no-verify           Skip the verification pass (one extra LLM call per finding)
+  --sonar               Use SonarQube's known issues (also on with sonar.enabled = true)
+  --sonar-project <KEY> SonarQube project key (default: sonar-project.properties, then the template)
 
 Global options:
   --config <path>   Config file (default: $MR_REVIEWER_CONFIG or ~/.config/mr-reviewer/config.toml)
@@ -133,6 +135,13 @@ export async function main(io: Io): Promise<number> {
       throw new UsageError(`usage: mr-reviewer ${command} <mr_url> | <project_path> <iid>`);
     }
     const maxFindings = parseMaxFindings(values["max-findings"]);
+    if (values["sonar-scan"]) {
+      // A scan uploads a new analysis to the server (a write), and on Community Edition a
+      // branch scan replaces the main branch's results. Held until the edition is confirmed.
+      throw new UsageError(
+        "--sonar-scan is not available yet: it writes an analysis to SonarQube and needs the edition confirmed first (run `mr-reviewer check`). --sonar reads existing results.",
+      );
+    }
     const ticketOverride = values.ticket?.trim().toUpperCase();
     if (ticketOverride !== undefined && !TICKET_KEY_RE.test(ticketOverride)) {
       throw new UsageError(`--ticket must be a Jira key like BANK-12, not '${values.ticket}'`);
@@ -171,6 +180,9 @@ export async function main(io: Io): Promise<number> {
         gitlabToken: secrets.GITLAB_TOKEN?.value,
         jiraToken: secrets.JIRA_TOKEN?.value,
         ticketOverride,
+        sonarFlag: values.sonar ?? false,
+        sonarProject: values["sonar-project"],
+        sonarToken: secrets.SONAR_TOKEN?.value,
         apiKey: secrets.LLM_API_KEY?.value ?? "",
         toolVersion: VERSION,
       };
@@ -201,6 +213,9 @@ export async function main(io: Io): Promise<number> {
         log,
         jiraToken: secrets.JIRA_TOKEN?.value,
         ticketOverride,
+        sonarFlag: values.sonar ?? false,
+        sonarProject: values["sonar-project"],
+        sonarToken: secrets.SONAR_TOKEN?.value,
         apiKey: secrets.LLM_API_KEY?.value ?? "",
         toolVersion: VERSION,
       };
@@ -257,6 +272,9 @@ function parse(argv: readonly string[]) {
       dump: { type: "boolean" },
       ticket: { type: "string" },
       "no-verify": { type: "boolean" },
+      sonar: { type: "boolean" },
+      "sonar-project": { type: "string" },
+      "sonar-scan": { type: "boolean" },
     },
   });
 }

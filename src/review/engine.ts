@@ -8,6 +8,7 @@ import type { ChatMessage, ChatOptions } from "../llm.ts";
 import type { Logger } from "../log.ts";
 import { planCrossFile } from "./crossFile.ts";
 import {
+  dropKnownDuplicates,
   type GeneralFinding,
   isFindingsEnvelope,
   type LocatedFinding,
@@ -16,7 +17,7 @@ import {
   normalizeFindings,
   rankAndMerge,
 } from "./findings.ts";
-import { type Intent, perFilePrompt } from "./prompts.ts";
+import { type Intent, type KnownIssue, perFilePrompt } from "./prompts.ts";
 import { verifyFindings } from "./verify.ts";
 
 /** A changed file ready for review: its parsed diff and its full content after the change. */
@@ -47,6 +48,8 @@ export interface ReviewStats {
   unmatchedQuote: number;
   /** Near-duplicates merged into a better-ranked finding. */
   merged: number;
+  /** Dropped because SonarQube already reports the same thing there. */
+  knownDuplicates: number;
   /** Removed by the max_findings cap (or not verified because they ranked too low). */
   capped: number;
   /** Files whose full content had to be left out of the prompt. */
@@ -113,12 +116,14 @@ export interface EngineOptions {
   skipped?: readonly SkippedFile[];
   /** Neighbour signatures and conventions (milestone 6), prepared up front. */
   related?: RelatedContext | undefined;
+  /** Issues SonarQube already reports, per file (milestone 7). */
+  known?: ReadonlyMap<string, readonly KnownIssue[]> | undefined;
 }
 
 /** What planning a file's requests needs (no LLM): shared with `context --dump`. */
 export type PlanOptions = Pick<
   EngineOptions,
-  "contextTokens" | "maxOutputTokens" | "estimator" | "intent" | "related"
+  "contextTokens" | "maxOutputTokens" | "estimator" | "intent" | "related" | "known"
 >;
 
 export interface FilePlan {
@@ -190,6 +195,7 @@ export function chunkBudget(file: ReviewFile, opts: PlanOptions): number {
     part: 1,
     parts: 2,
     intent: opts.intent,
+    known: opts.known?.get(file.path),
   });
   const templateTokens = opts.estimator.estimate(skeleton.map((m) => m.content).join("\n"));
   return (
@@ -233,6 +239,7 @@ export function planFile(file: ReviewFile, opts: PlanOptions): FilePlan {
         intent: opts.intent,
         related: lower.related,
         conventions: lower.conventions,
+        known: opts.known?.get(file.path),
       }),
     ),
     withoutFullFile: chunks.some((c) => !c.withFullFile),
@@ -371,8 +378,10 @@ export async function reviewFiles(
 
   const all = [...perFile, ...cross.located];
   const ranked = rankAndMerge(all);
+  // Don't repeat what SonarQube already reports at the same place.
+  const fresh = dropKnownDuplicates(ranked.findings, opts.known);
   const verify = { ran: false, checked: 0, rejected: 0, unverified: 0 };
-  let survivors = ranked.findings;
+  let survivors = fresh.findings;
   if (opts.verify && survivors.length > 0) {
     const candidates = survivors.slice(0, Math.min(MAX_VERIFY, opts.maxFindings * 2));
     opts.log.info(`verifying ${candidates.length} finding(s)`);
@@ -408,7 +417,8 @@ export async function reviewFiles(
       invalid: sum("invalid") + cross.invalid,
       unmatchedQuote: sum("unmatched") + cross.unmatched,
       merged: ranked.merged,
-      capped: ranked.findings.length - verify.rejected - findings.length,
+      knownDuplicates: fresh.dropped,
+      capped: fresh.findings.length - verify.rejected - findings.length,
       withoutFullFile: outcomes.filter((o) => o.withoutFullFile).length,
       split: outcomes.filter((o) => o.split).length,
       context: {

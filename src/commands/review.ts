@@ -13,6 +13,7 @@ import { planCrossFile } from "../review/crossFile.ts";
 import { planFile, reviewFiles } from "../review/engine.ts";
 import { type Intent, PROMPT_VERSION } from "../review/prompts.ts";
 import { type CollectedFiles, changedFromMrDiffs, collectFiles } from "../review/sources.ts";
+import type { SonarResult } from "../sonar.ts";
 import { fence } from "../text.ts";
 import {
   resolveTicket,
@@ -23,7 +24,7 @@ import {
   ticketIntent,
 } from "../ticket.ts";
 import { syncMrRepo } from "../workspace.ts";
-import { createLlm, detectContext, relatedFor } from "./common.ts";
+import { createLlm, detectContext, knownByFile, relatedFor, sonarFor } from "./common.ts";
 
 export interface MrDeps {
   cfg: Config;
@@ -32,6 +33,10 @@ export interface MrDeps {
   jiraToken?: string | undefined;
   /** --ticket: use this Jira key instead of searching the MR. */
   ticketOverride?: string | undefined;
+  /** --sonar, --sonar-project, SONAR_TOKEN */
+  sonarFlag?: boolean;
+  sonarProject?: string | undefined;
+  sonarToken?: string | undefined;
   apiKey: string;
   toolVersion: string;
   fetch?: FetchFn;
@@ -46,6 +51,7 @@ export interface LoadedMr extends CollectedFiles {
   intent: Intent;
   ticket: TicketResult;
   related: RelatedContext;
+  sonar: SonarResult;
 }
 
 function requireGitlab(deps: MrDeps): { gitlab: GitlabConfig; token: string } {
@@ -108,7 +114,24 @@ export async function loadMr(refArgs: readonly string[], deps: MrDeps): Promise<
     ticket: ticket.ticket ? ticketIntent(ticket.ticket) : undefined,
   };
   const related = await relatedFor(repo, mr.diffRefs.headSha, collected.files, deps.cfg, deps.log);
-  return { ref, project, mr, intent, ticket, related, ...collected };
+  const sonar = await sonarFor(deps.cfg, {
+    flag: deps.sonarFlag ?? false,
+    projectOverride: deps.sonarProject,
+    token: deps.sonarToken,
+    repo,
+    head: mr.diffRefs.headSha,
+    projectPath: project.pathWithNamespace || ref.projectPath,
+    // Most specific analysis first: the MR itself, its branch, then the main branch.
+    scopes: [
+      { kind: "pull-request", id: String(mr.iid) },
+      { kind: "branch", name: mr.sourceBranch },
+      { kind: "main" },
+    ],
+    files: collected.files.map((f) => f.path),
+    log: deps.log,
+    fetch: deps.fetch,
+  });
+  return { ref, project, mr, intent, ticket, related, sonar, ...collected };
 }
 
 export interface ReviewArgs {
@@ -147,12 +170,14 @@ export async function reviewMr(args: ReviewArgs, deps: MrDeps): Promise<ReviewOu
     verify: args.verify,
     skipped: loaded.skipped,
     related: loaded.related,
+    known: knownByFile(loaded.sonar),
   });
 
   const warnings: string[] = [];
   if (mr.state && mr.state !== "opened") warnings.push(`the merge request is ${mr.state}.`);
   if (loaded.ticket.warning) warnings.push(loaded.ticket.warning);
   warnings.push(...loaded.related.notes);
+  if (loaded.sonar.warning) warnings.push(loaded.sonar.warning);
   if (loaded.files.length === 0) warnings.push("no reviewable changes in this merge request.");
   const refs = mr.diffRefs;
   const report = renderReport({
@@ -167,6 +192,7 @@ export async function reviewMr(args: ReviewArgs, deps: MrDeps): Promise<ReviewOu
         ],
         ["Author", mr.author || "unknown"],
         ["Ticket", ticketCell(loaded.ticket)],
+        ["SonarQube", loaded.sonar.note],
         ["Commits", `base \`${refs.baseSha.slice(0, 12)}\`, head \`${refs.headSha.slice(0, 12)}\``],
       ],
       warnings,
@@ -179,6 +205,7 @@ export async function reviewMr(args: ReviewArgs, deps: MrDeps): Promise<ReviewOu
     },
     findings: result.findings,
     general: result.general,
+    sonar: loaded.sonar,
     skipped: loaded.skipped,
     failed: result.failed,
     stats: result.stats,
@@ -205,6 +232,7 @@ export async function dumpContext(
     "",
     `Prompt version \`${PROMPT_VERSION}\`, model \`${cfg.llm.model}\`, budget from llm.max_context_tokens = ${cfg.llm.maxContextTokens}.`,
     `Ticket: ${ticketCell(loaded.ticket)}`,
+    `SonarQube: ${loaded.sonar.note}`,
     "This file contains code from the repository. Keep it local.",
     "",
   ];
@@ -216,6 +244,7 @@ export async function dumpContext(
       estimator: charsPerToken(),
       intent: loaded.intent,
       related: loaded.related,
+      known: knownByFile(loaded.sonar),
     });
     plan.requests.forEach((messages, i) => {
       requests++;

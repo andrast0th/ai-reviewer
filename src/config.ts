@@ -33,7 +33,10 @@ export interface JiraConfig {
 
 export interface SonarConfig {
   url: string;
+  /** Fetch known issues on every review (same as passing --sonar). */
   enabled: boolean;
+  /** Fallback project key, e.g. "{path_underscore}"; see projectKeyFromTemplate. */
+  projectKeyTemplate: string;
 }
 
 export interface ReviewConfig {
@@ -148,7 +151,7 @@ export function parseConfig(text: string, file: string, env: Env): Config {
   if (jiraT)
     checkKeys(jiraT, "jira", ["url", "key_pattern", "acceptance_criteria_field", "projects"]);
   const sonarT = optionalTable(root, "sonar");
-  if (sonarT) checkKeys(sonarT, "sonar", ["url", "enabled"]);
+  if (sonarT) checkKeys(sonarT, "sonar", ["url", "enabled", "project_key_template"]);
   const reviewT = optionalTable(root, "review") ?? {};
   checkKeys(reviewT, "review", [
     "max_findings",
@@ -206,6 +209,7 @@ export function parseConfig(text: string, file: string, env: Env): Config {
     sonar = {
       url: serviceUrl(reqStr(sonarT, "sonar", "url"), "sonar.url"),
       enabled: bool(sonarT, "sonar", "enabled", false),
+      projectKeyTemplate: optStr(sonarT, "sonar", "project_key_template", ""),
     };
   }
 
