@@ -10,6 +10,7 @@ const CONFIG = `
 [llm]
 base_url = "https://llm.test/v1"
 model = "acme-coder-32b"
+min_interval_ms = 0   # tests: no spacing (the limiter has its own tests)
 
 [gitlab]
 url = "https://gitlab.test"
@@ -157,6 +158,7 @@ describe("mr-reviewer check", () => {
     assert.equal(r.code, 0, r.out + r.err);
     assert.match(r.out, /✓ llm {4}https:\/\/llm\.test\/v1/);
     assert.match(r.out, /context: server reports 65536 tokens/);
+    assert.match(r.out, /pacing: 2 in parallel, starts ≥ 0 ms apart, up to 5 retries on 429\/5xx/);
     assert.match(r.out, /chat completion \+ JSON parse ok/);
     assert.match(r.out, /✓ gitlab https:\/\/gitlab\.test/);
     assert.match(r.out, /GitLab 17\.5\.4-ee \(EE\)/);

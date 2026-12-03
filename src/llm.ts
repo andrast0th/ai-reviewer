@@ -2,6 +2,7 @@ import type { LlmConfig } from "./config.ts";
 import { ConfigError, LlmError } from "./errors.ts";
 import { type FetchFn, HttpClient } from "./http.ts";
 import { type Logger, preview } from "./log.ts";
+import { RateLimiter } from "./ratelimit.ts";
 import { JSON_RETRY_NUDGE } from "./review/prompts.ts";
 
 export interface ChatMessage {
@@ -165,7 +166,11 @@ export interface LlmClientOptions {
   log: Logger;
   fetch?: FetchFn;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
+
+/** First LLM retry waits about this long; each further one doubles it. */
+const LLM_BACKOFF_BASE_MS = 2000;
 
 /**
  * OpenAI-compatible chat client for the internal LLM. Plain chat completions only:
@@ -188,6 +193,13 @@ export class LlmClient {
       headers,
       timeoutMs: opts.cfg.timeoutS * 1000,
       log: opts.log,
+      retries: opts.cfg.maxRetries,
+      backoffBaseMs: LLM_BACKOFF_BASE_MS,
+      // One limiter per client: every pass (per-file, cross-file, verify) shares the spacing.
+      limiter: new RateLimiter(opts.cfg.minIntervalMs, {
+        ...(opts.now ? { now: opts.now } : {}),
+        ...(opts.sleep ? { sleep: opts.sleep } : {}),
+      }),
     };
     if (opts.fetch) httpOpts.fetch = opts.fetch;
     if (opts.sleep) httpOpts.sleep = opts.sleep;

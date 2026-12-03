@@ -11,6 +11,10 @@ export interface LlmConfig {
   maxOutputTokens: number;
   timeoutS: number;
   concurrency: number;
+  /** Minimum gap between the starts of two LLM requests (all workers together); 0 = none. */
+  minIntervalMs: number;
+  /** Retries for 429/5xx/network errors, with growing waits (2 s, 4 s, 8 s, ...). */
+  maxRetries: number;
 }
 
 export interface GitlabConfig {
@@ -156,6 +160,8 @@ export function parseConfig(text: string, file: string, env: Env): Config {
     "max_output_tokens",
     "timeout_s",
     "concurrency",
+    "min_interval_ms",
+    "max_retries",
   ]);
   const gitlabT = optionalTable(root, "gitlab");
   if (gitlabT) checkKeys(gitlabT, "gitlab", ["url", "workspace", "ssh_host"]);
@@ -193,6 +199,8 @@ export function parseConfig(text: string, file: string, env: Env): Config {
     maxOutputTokens: int(llmT, "llm", "max_output_tokens", 4096, 64),
     timeoutS: int(llmT, "llm", "timeout_s", 300, 1),
     concurrency: int(llmT, "llm", "concurrency", 2, 1, 16),
+    minIntervalMs: int(llmT, "llm", "min_interval_ms", 1000, 0, 600_000),
+    maxRetries: int(llmT, "llm", "max_retries", 5, 0, 10),
   };
   if (llm.maxOutputTokens >= llm.maxContextTokens) {
     throw new ConfigError("llm.max_output_tokens must be smaller than llm.max_context_tokens");

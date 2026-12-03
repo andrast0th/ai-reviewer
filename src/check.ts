@@ -67,6 +67,9 @@ async function checkLlm(ctx: CheckContext): Promise<CheckResult> {
     } else {
       lines.push(`model "${cfg.llm.model}" available`);
     }
+    lines.push(
+      `pacing: ${cfg.llm.concurrency} in parallel, starts ≥ ${cfg.llm.minIntervalMs} ms apart, up to ${cfg.llm.maxRetries} retries on 429/5xx`,
+    );
     const limit = contextLimitFor(models, cfg.llm.model);
     if (limit === undefined) {
       lines.push(

@@ -30,6 +30,8 @@ describe("config", () => {
     assert.equal(cfg.llm.baseUrl, "https://llm.test/v1");
     assert.equal(cfg.llm.maxContextTokens, 32768);
     assert.equal(cfg.llm.concurrency, 2);
+    assert.equal(cfg.llm.minIntervalMs, 1000);
+    assert.equal(cfg.llm.maxRetries, 5);
     assert.equal(cfg.jira, null);
     assert.equal(cfg.sonar, null);
     assert.equal(cfg.review.maxFindings, 10);

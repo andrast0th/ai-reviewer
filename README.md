@@ -69,6 +69,21 @@ For each configured service, `check` reports reachability, authentication and ve
 context size (from `/v1/models`) plus a tiny JSON round-trip, the GitLab version and token scopes, the Jira
 server type, and the Sonar edition. It exits 0 when nothing failed.
 
+## LLM rate limits
+
+A review makes many LLM requests: one per file, one cross-file request, and one per verified finding. To stay under
+the internal server's rate limit, they're paced:
+
+- **Spacing:** request starts are at least `llm.min_interval_ms` apart (default `1000`). That counts every request
+  from every parallel worker and every pass together, not per worker.
+- **Parallelism:** at most `llm.concurrency` requests in flight (default `2`).
+- **On HTTP 429:** the tool prints a warning and **all** LLM requests pause. The wait follows the server's
+  `Retry-After` if it sends one, otherwise it grows: 2 s, 4 s, 8 s and so on, with a little randomness. It retries up
+  to `llm.max_retries` times (default `5`) before failing.
+
+If you still see `rate limited (HTTP 429)` warnings, raise `min_interval_ms` (e.g. `3000`) or set `concurrency = 1`.
+`mr-reviewer check` prints the pacing in effect, and every wait and retry is in the run log.
+
 ## Logs
 
 Every run gets its own **log folder** and prints its path first, e.g. `logs: logs/20261203-150244-review`. Inside,

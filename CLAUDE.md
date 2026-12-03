@@ -45,6 +45,7 @@ src/
   check.ts              # `mr-reviewer check`
   errors.ts             # ConfigError, UsageError, HttpError, LlmError → exit codes
   http.ts               # fetch wrapper: timeouts (AbortSignal.timeout), retries with backoff, typed errors
+  ratelimit.ts          # shared LLM request spacing + 429 cool-down
   secrets.ts            # env vars, then macOS keychain via `security find-generic-password`
   log.ts                # leveled logger to stderr + run-log sink; secret masking; prompt previews
   runlog.ts             # per-run log folder: run.log + one file per service (gitlab, jira, sonar, llm), secrets masked
@@ -105,7 +106,7 @@ Input is a pasted MR URL, e.g. `https://gitlab.example.com/group/sub/repo/-/merg
    - **Merge and rank:** sort by severity, confidence, on-changed-line; drop a finding that repeats a better-ranked one (same file, within 3 lines, and same category or similar wording by word-overlap).
    - **Verification pass (`verify.ts`, default on, `--no-verify` / `review.verify` to skip):** the top `min(30, 2 × max_findings)` candidates each go back with a numbered excerpt (±25 lines, `+` marks changed lines, `>` the finding) and the short intent, asking for `{"verdict": "real" | "not-real"}`. Rejected findings are dropped; unclear answers or verifier errors keep the finding marked "not verified" so nothing disappears silently.
    - **Cap** the total (default 10).
-   - LLM calls for independent files may run concurrently, capped by `llm.concurrency` (default 2), since rate limits are unknown.
+   - LLM calls for independent files may run concurrently, capped by `llm.concurrency` (default 2). **Rate limiting** (`ratelimit.ts`): one limiter per LLM client spaces request starts by `llm.min_interval_ms` (default 1000) across all workers and passes; a 429 warns and sets a shared cool-down (Retry-After, else exponential backoff from 2 s with ±20% jitter), retried up to `llm.max_retries` (5).
 6. **Output:** a Markdown report in `./reviews/<project>-<iid>-<short_sha>.md`, always written. With `--draft`: show a preview of every draft note, ask for confirmation, then create:
    - one **inline draft note** per quoted finding (`POST /projects/:id/merge_requests/:iid/draft_notes` with a `position` built from `diff_refs` and the new or old path and line), and
    - one **summary draft note**: the overall findings, ticket-intent and missing-test remarks, Sonar context, and the prompt version.
@@ -186,6 +187,8 @@ max_context_tokens = 32768   # overridden by max_model_len from /v1/models if re
 max_output_tokens = 4096
 timeout_s = 300
 concurrency = 2
+min_interval_ms = 1000   # min gap between LLM request starts, all workers together (rate limits)
+max_retries = 5          # 429/5xx retries: Retry-After, else 2 s, 4 s, 8 s, ... with jitter; a 429 pauses all LLM calls
 
 [gitlab]
 url = "https://gitlab.example.com"

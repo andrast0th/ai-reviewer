@@ -166,7 +166,10 @@ describe("mr-reviewer review-local", () => {
     await mkdir(repo);
     await makeRepo(repo);
     cfgPath = path.join(root, "config.toml");
-    await writeFile(cfgPath, '[llm]\nbase_url = "https://llm.test/v1"\nmodel = "acme-coder-32b"\n');
+    await writeFile(
+      cfgPath,
+      '[llm]\nbase_url = "https://llm.test/v1"\nmodel = "acme-coder-32b"\nmin_interval_ms = 0\n',
+    );
   });
   after(() => rm(root, { recursive: true, force: true }));
 

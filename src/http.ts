@@ -1,5 +1,6 @@
 import { HttpError } from "./errors.ts";
 import type { Logger } from "./log.ts";
+import type { RateLimiter } from "./ratelimit.ts";
 
 export type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -13,8 +14,14 @@ export interface HttpClientOptions {
   log: Logger;
   /** Max extra attempts for retryable failures. */
   retries?: number;
+  /** First retry backoff; doubles each attempt (with ±20% jitter), capped at 60 s. */
+  backoffBaseMs?: number;
+  /** Spaces out request starts and coordinates 429 cool-downs (used for the LLM). */
+  limiter?: RateLimiter;
   fetch?: FetchFn;
   sleep?: (ms: number) => Promise<void>;
+  /** 0..1, for jitter; injectable for tests. */
+  random?: () => number;
 }
 
 export interface RequestOptions {
@@ -87,7 +94,16 @@ export class HttpClient {
     const timeoutMs = ro.timeoutMs ?? this.#opts.timeoutMs;
     const errInfo = { service: this.service, method, path: url.pathname };
 
+    const limiter = this.#opts.limiter;
     for (let attempt = 1; ; attempt++) {
+      if (limiter) {
+        const waited = await limiter.acquire();
+        if (waited >= 1000) {
+          this.#opts.log.debug(
+            `${this.service}: waited ${(waited / 1000).toFixed(1)} s for a request slot`,
+          );
+        }
+      }
       const started = performance.now();
       let res: Response;
       try {
@@ -110,7 +126,7 @@ export class HttpClient {
           ms,
         });
         if (attempt < maxAttempts) {
-          await this.#sleep(backoffMs(attempt));
+          await this.#wait(this.#backoff(attempt));
           continue;
         }
         throw new HttpError(`${this.service}: ${method} ${shown} ${reason}`, {
@@ -135,7 +151,13 @@ export class HttpClient {
       });
       if (res.ok) return { status: res.status, headers: res.headers, text };
       if (attempt < maxAttempts && RETRYABLE_STATUS.has(res.status)) {
-        await this.#sleep(retryAfterMs(res.headers) ?? backoffMs(attempt));
+        const wait = retryAfterMs(res.headers) ?? this.#backoff(attempt);
+        if (res.status === 429) {
+          this.#opts.log.warn(
+            `${this.service} rate limited (HTTP 429); waiting ${(wait / 1000).toFixed(1)} s, then retry ${attempt}/${maxAttempts - 1}${limiter ? " (all requests to it pause)" : ""}`,
+          );
+        }
+        await this.#wait(wait, res.status === 429);
         continue;
       }
       throw new HttpError(
@@ -143,6 +165,23 @@ export class HttpClient {
         { ...errInfo, status: res.status },
       );
     }
+  }
+
+  /** Exponential backoff with ±20% jitter, so parallel workers don't retry in lockstep. */
+  #backoff(attempt: number): number {
+    const base = (this.#opts.backoffBaseMs ?? 500) * 2 ** (attempt - 1);
+    const jitter = 0.8 + 0.4 * (this.#opts.random ?? Math.random)();
+    return Math.min(Math.round(base * jitter), MAX_RETRY_AFTER_MS);
+  }
+
+  /**
+   * Wait before a retry. With a limiter the wait becomes a cool-down for everyone after a 429
+   * (the next acquire() sleeps); other retries just sleep this request.
+   */
+  async #wait(ms: number, rateLimited = false): Promise<void> {
+    const limiter = this.#opts.limiter;
+    if (limiter && rateLimited) limiter.cooldown(ms);
+    else await this.#sleep(ms);
   }
 
   async getJson(path: string, ro: RequestOptions = {}): Promise<unknown> {
@@ -176,10 +215,6 @@ export class HttpClient {
   }
 }
 
-function backoffMs(attempt: number): number {
-  return 500 * 2 ** (attempt - 1);
-}
-
 function retryAfterMs(h: Headers): number | undefined {
   const v = h.get("retry-after");
   if (!v) return undefined;
@@ -195,6 +230,8 @@ function hint(status: number): string {
   if (status === 403) return " (token lacks permission or scope)";
   if (status === 404) return " (not found, or no access)";
   if (status === 407) return " (proxy authentication required)";
+  if (status === 429)
+    return " (rate limited; for the LLM raise llm.min_interval_ms or lower llm.concurrency)";
   return "";
 }
 

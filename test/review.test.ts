@@ -102,7 +102,7 @@ describe("mr-reviewer review <mr_url>", () => {
     cfgPath = path.join(root, "config.toml");
     await writeFile(
       cfgPath,
-      `[llm]\nbase_url = "https://llm.test/v1"\nmodel = "acme-coder-32b"\n\n[gitlab]\nurl = "${GL}"\nworkspace = "${path.join(root, "ws")}"\n`,
+      `[llm]\nbase_url = "https://llm.test/v1"\nmodel = "acme-coder-32b"\nmin_interval_ms = 0\n\n[gitlab]\nurl = "${GL}"\nworkspace = "${path.join(root, "ws")}"\n`,
     );
   });
   after(() => rm(root, { recursive: true, force: true }));

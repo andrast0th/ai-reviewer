@@ -14,6 +14,8 @@ const cfg: LlmConfig = {
   maxOutputTokens: 4096,
   timeoutS: 5,
   concurrency: 2,
+  minIntervalMs: 0,
+  maxRetries: 2,
 };
 const CHAT = "POST https://llm.test/v1/chat/completions";
 
