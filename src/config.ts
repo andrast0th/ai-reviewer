@@ -53,6 +53,17 @@ export interface ReviewConfig {
   repomixPath: string;
 }
 
+export interface LoggingConfig {
+  /** Write a run log (every API call with bodies, secrets masked). */
+  enabled: boolean;
+  /** Relative paths are resolved against the current directory. */
+  dir: string;
+  /** Cap per request/response body in the run log; 0 = no cap. */
+  maxBodyChars: number;
+  /** Characters of each LLM message shown on the console with --verbose. */
+  promptPreviewChars: number;
+}
+
 export interface NetworkConfig {
   caBundle: string;
   useSystemCa: boolean;
@@ -72,6 +83,7 @@ export interface Config {
   sonar: SonarConfig | null;
   review: ReviewConfig;
   network: NetworkConfig;
+  logging: LoggingConfig;
 }
 
 export const DEFAULT_CONFIG_PATH = "~/.config/mr-reviewer/config.toml";
@@ -134,7 +146,7 @@ export function parseConfig(text: string, file: string, env: Env): Config {
     throw new ConfigError(`invalid TOML in ${file}: ${(err as Error).message}`);
   }
   rejectSecretKeys(root, "");
-  checkKeys(root, "", ["llm", "gitlab", "jira", "sonar", "review", "network"]);
+  checkKeys(root, "", ["llm", "gitlab", "jira", "sonar", "review", "network", "logging"]);
 
   const llmT = requireTable(root, "llm");
   checkKeys(llmT, "llm", [
@@ -163,6 +175,14 @@ export function parseConfig(text: string, file: string, env: Env): Config {
     "repomix",
     "repomix_path",
   ]);
+  const logT = optionalTable(root, "logging") ?? {};
+  checkKeys(logT, "logging", ["enabled", "dir", "max_body_chars", "prompt_preview_chars"]);
+  const logging: LoggingConfig = {
+    enabled: bool(logT, "logging", "enabled", true),
+    dir: expandHome(optStr(logT, "logging", "dir", "logs")),
+    maxBodyChars: int(logT, "logging", "max_body_chars", 20000, 0),
+    promptPreviewChars: int(logT, "logging", "prompt_preview_chars", 300, 20, 100000),
+  };
   const netT = optionalTable(root, "network") ?? {};
   checkKeys(netT, "network", ["ca_bundle", "use_system_ca", "proxy", "no_proxy"]);
 
@@ -241,7 +261,7 @@ export function parseConfig(text: string, file: string, env: Env): Config {
     noProxy: optStr(netT, "network", "no_proxy", ""),
   };
 
-  return { path: file, llm, gitlab, jira, sonar, review, network };
+  return { path: file, llm, gitlab, jira, sonar, review, network, logging };
 }
 
 // ---------------------------------------------------------------- helpers

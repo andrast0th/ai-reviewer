@@ -45,3 +45,12 @@ ca_bundle = ""          # extra PEM file with the company CA, if it isn't in the
 use_system_ca = true    # trust the macOS keychain's CAs
 proxy = ""              # overrides HTTPS_PROXY/HTTP_PROXY; no credentials here
 no_proxy = ""           # overrides NO_PROXY, e.g. "gitlab.example.com,jira.example.com"
+
+# Run log: one file per run with every API call (GitLab, Jira, Sonar, LLM) and its request and
+# response bodies, secrets masked. It contains company code: keep it on this machine and never
+# paste it into an external AI tool. --log-dir overrides dir, --no-log turns it off.
+[logging]
+enabled = true
+dir = "logs"                  # relative to the current directory, like ./reviews
+max_body_chars = 20000        # per body; 0 = no cap
+prompt_preview_chars = 300    # LLM prompt preview on the console with --verbose

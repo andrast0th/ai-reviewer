@@ -46,7 +46,8 @@ src/
   errors.ts             # ConfigError, UsageError, HttpError, LlmError → exit codes
   http.ts               # fetch wrapper: timeouts (AbortSignal.timeout), retries with backoff, typed errors
   secrets.ts            # env vars, then macOS keychain via `security find-generic-password`
-  log.ts                # tiny leveled logger to stderr; --verbose; redaction helper
+  log.ts                # leveled logger to stderr + run-log sink; secret masking; prompt previews
+  runlog.ts             # per-run log file: every API call with bodies (secrets masked), local only
   mrUrl.ts              # parse <mr_url> / <project> <iid> / <project>!<iid> (must be on the configured GitLab)
   workspace.ts          # bare SSH clone cache: clone once, then fetch target branch + refs/merge-requests/<iid>/head
   ssh.ts                # `ssh -T` probe for `check` (batch mode, strict host keys)
@@ -215,6 +216,12 @@ ca_bundle = ""
 use_system_ca = true
 proxy = ""
 no_proxy = ""
+
+[logging]
+enabled = true
+dir = "logs"                  # relative to the current directory; --log-dir / --no-log
+max_body_chars = 20000        # per body in the run log; 0 = no cap
+prompt_preview_chars = 300    # LLM prompt previews on the console with --verbose
 ```
 
 Only `[llm]` is required; `[gitlab]`, `[jira]` and `[sonar]` are needed only by the commands that use them.
@@ -255,6 +262,6 @@ Each milestone ends with `npm run check` passing and an updated README section.
 - Scripts: `typecheck` (`tsc --noEmit`), `lint` / `format` (Biome), `test` (`node --test`), and `check` running all of them. `npm run check` must pass before a milestone is done.
 - Tests use `node:test`. Mock all HTTP by injecting a fake `fetch` that serves recorded **synthetic** JSON from `test/fixtures/`. For git operations, create throwaway repos in a temp dir (`fs.mkdtemp(os.tmpdir())`), using local file remotes instead of SSH, and clean up afterwards.
 - Run external commands with `execFile`/`spawn` and argument arrays, never `exec` with an interpolated shell string.
-- Logging through `log.ts` to stderr (stdout is reserved for command output). `--verbose` shows request URLs and timings, never bodies containing code or secrets.
+- Logging through `log.ts` to stderr (stdout is reserved for command output). Console: info by default; `--verbose` adds request URLs, timings, and **LLM prompts and replies truncated** to `logging.prompt_preview_chars` (one line per message). **Run log** (`runlog.ts`, user-requested): one file per run in `logging.dir` (default `./logs`, dir 0700, file 0600) with every console line (debug included) and every HTTP attempt from `HttpClient` (GitLab, Jira, Sonar, LLM), with full URL, status, timing, retries, and request/response bodies capped at `logging.max_body_chars`. Chat bodies are shown as readable `[role]` blocks. **Secrets are always masked**: credential headers by name, and every registered secret value wherever it appears. The run log contains company code: it stays on the user's machine and, under hard rule 1, must never be shown to Claude or any external AI. Never ask the user for it; ask for its _shape_ if debugging needs it.
 - Fail soft for optional integrations (Jira, Sonar): warn and continue. Fail hard for the LLM and GitLab. Use typed error classes (`ConfigError`, `HttpError`, `LlmError`) and map them to exit codes in `cli.ts`.
 - Put every prompt in `src/review/prompts.ts`, versioned. No prompt strings scattered elsewhere.

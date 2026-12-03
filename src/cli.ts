@@ -18,6 +18,7 @@ import {
   type NetworkSetup,
   setupNetwork,
 } from "./network.ts";
+import { createRunLog, DeferredSink } from "./runlog.ts";
 import {
   defaultExecFile,
   type ExecFileFn,
@@ -29,7 +30,7 @@ import {
 import type { SshRunner } from "./ssh.ts";
 import { TICKET_KEY_RE } from "./ticket.ts";
 
-export const VERSION = "0.8.0";
+export const VERSION = "0.9.0";
 
 const USAGE = `Usage: mr-reviewer <command> [options]
 
@@ -54,7 +55,9 @@ Review options:
 
 Global options:
   --config <path>   Config file (default: $MR_REVIEWER_CONFIG or ~/.config/mr-reviewer/config.toml)
-  -v, --verbose     Log request URLs and timings (never bodies or secrets)
+  -v, --verbose     Log request URLs and timings, and LLM prompts and replies, truncated
+  --log-dir <dir>   Run log folder (default: logging.dir, ./logs): every API call with bodies, secrets masked
+  --no-log          Don't write a run log
   -h, --help        Show this help
   --version         Show the version
 `;
@@ -145,7 +148,15 @@ export async function main(io: Io): Promise<number> {
     return values.help ? ExitCode.Ok : ExitCode.Usage;
   }
 
-  const log = createLogger({ verbose: values.verbose ?? false, write: (l) => io.stderr(`${l}\n`) });
+  const sink = new DeferredSink();
+  const logOpts = {
+    verbose: values.verbose ?? false,
+    write: (l: string) => io.stderr(`${l}\n`),
+    sink,
+    previewChars: 300,
+  };
+  const log = createLogger(logOpts);
+  let runLog: ReturnType<typeof createRunLog> | undefined;
   try {
     if (!COMMANDS.has(command)) {
       throw new UsageError(`unknown command '${command}'`);
@@ -181,8 +192,31 @@ export async function main(io: Io): Promise<number> {
     const verify = cfg.review.verify && !values["no-verify"];
     const net = await setupNetwork(cfg.network, io.network);
     if (net.kind === "reexec") {
+      sink.off(); // the re-executed process writes its own run log
       log.debug("this Node version lacks runtime proxy/CA APIs; re-executing with start-up flags");
       return await io.reexec(net);
+    }
+
+    // Run log: every API call with bodies (secrets masked), local only.
+    logOpts.previewChars = cfg.logging.promptPreviewChars;
+    if (cfg.logging.enabled && !values["no-log"]) {
+      try {
+        runLog = createRunLog({
+          dir: path.resolve(io.cwd, values["log-dir"] ?? cfg.logging.dir),
+          command,
+          maxBodyChars: cfg.logging.maxBodyChars,
+        });
+        sink.attach(runLog);
+        log.debug(
+          `mr-reviewer ${VERSION} on Node ${io.nodeVersion}: ${command} ${positionals.slice(1).join(" ")}`,
+        );
+        log.info(`log: ${runLog.path}`);
+      } catch (err) {
+        sink.off();
+        log.warn(`could not create the run log, continuing without it: ${(err as Error).message}`);
+      }
+    } else {
+      sink.off();
     }
 
     const secrets: Partial<Record<SecretName, Secret>> = {};
@@ -291,6 +325,11 @@ export async function main(io: Io): Promise<number> {
   } catch (err) {
     log.error((err as Error).message);
     return exitCodeFor(err);
+  } finally {
+    if (runLog) {
+      log.debug("run finished");
+      runLog.close();
+    }
   }
 }
 
@@ -310,6 +349,8 @@ function parse(argv: readonly string[]) {
       dump: { type: "boolean" },
       ticket: { type: "string" },
       "no-verify": { type: "boolean" },
+      "log-dir": { type: "string" },
+      "no-log": { type: "boolean" },
       sonar: { type: "boolean" },
       "sonar-project": { type: "string" },
       "sonar-scan": { type: "boolean" },

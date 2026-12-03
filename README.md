@@ -67,8 +67,32 @@ mr-reviewer check
 
 For each configured service, `check` reports reachability, authentication and version: the LLM model and its
 context size (from `/v1/models`) plus a tiny JSON round-trip, the GitLab version and token scopes, the Jira
-server type, and the Sonar edition. It exits 0 when nothing failed. `-v` adds request URLs and timings; request
-and response bodies and secrets are never logged.
+server type, and the Sonar edition. It exits 0 when nothing failed.
+
+## Logs
+
+Every run writes a **run log** and prints its path first, e.g. `log: logs/20261203-150244-review.log`:
+
+- **Every API call:** GitLab, Jira, SonarQube and the LLM, one block each, with method, full URL, status, time,
+  retries and failures, then the request and response bodies. LLM calls are laid out readably: the prompt as
+  `[system]` / `[user]` blocks with real line breaks, and the reply as `[assistant]`, with `finish_reason` and token
+  usage.
+- **Everything the console says,** plus the debug lines you'd only see with `-v`.
+- **Secrets are masked everywhere** (`***`): credential headers, and token values wherever they appear.
+- Bodies are capped at `logging.max_body_chars` (20000) each. Set it to `0` for no cap.
+
+```bash
+mr-reviewer review <mr_url> -v
+```
+
+`-v` additionally shows request URLs and timings, and each LLM prompt and reply on one truncated line on the console
+(`logging.prompt_preview_chars`, 300), e.g. `llm → [user] Review the change to … (8123 chars)`.
+
+`--log-dir <dir>` (or `logging.dir`) changes the folder, which defaults to `./logs` next to `./reviews`. `--no-log`
+(or `logging.enabled = false`) turns the file off.
+
+**The run log contains your company's code and ticket text.** It's created readable only by you (folder `0700`, file
+`0600`). Keep it on your machine like the reports, don't commit it, and don't paste it into any external AI tool.
 
 ## Review a merge request
 

@@ -642,6 +642,7 @@ describe("mr-reviewer review <mr_url>", () => {
       ...defaultIo(),
       argv: ["review", MR_URL, "--config", cfgPath],
       env: { LLM_API_KEY: "sk-test" },
+      cwd: root,
       stdout: () => {},
       stderr: (s) => out.push(s),
       platform: "linux",

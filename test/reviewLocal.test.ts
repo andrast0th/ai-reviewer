@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -483,6 +483,69 @@ describe("mr-reviewer review-local", () => {
       assert.match(javaPrompt(r.f), /public class Account \{/);
       const md = await readFile(r.out.trim(), "utf8");
       assert.match(md, /no local repomix was found; used the built-in packer/);
+    });
+  });
+
+  describe("run log and prompt previews", () => {
+    const onlyLog = async (dir: string) => {
+      const files = await readdir(dir);
+      assert.equal(files.length, 1);
+      return readFile(path.join(dir, files[0] ?? ""), "utf8");
+    };
+
+    it("writes every LLM call with readable prompts and replies, secrets masked", async () => {
+      const dir = path.join(root, "logs-a");
+      const r = await run(["--log-dir", dir]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(
+        r.err,
+        new RegExp(`log: ${dir.replace(/[/.]/g, "\\$&")}/\\d{8}-\\d{6}-review-local\\.log`),
+      );
+      const log = await onlyLog(dir);
+      assert.match(log, /==== #1 \S+ llm GET https:\/\/llm\.test\/v1\/models → 200/);
+      assert.match(
+        log,
+        /llm POST https:\/\/llm\.test\/v1\/chat\/completions → 200 in \d+ ms\n---- request headers: Accept: application\/json; Authorization: \*\*\*; Content-Type: application\/json/,
+      );
+      assert.match(
+        log,
+        /\[user\]\nReview the change to `src\/main\/java\/com\/acme\/bank\/TransferService\.java` \(Java\)\./,
+      );
+      assert.match(
+        log,
+        /---- response body \(\d+ chars\)\nfinish_reason=stop\n\[assistant\]\nHere is my review:/,
+      );
+      assert.match(log, /INFO {2}\[1\/2\]|INFO {2}\[2\/2\]/, "console lines are in the file too");
+      assert.match(
+        log,
+        /DEBUG llm → \[user\] Review the change to/,
+        "debug lines are kept even without -v",
+      );
+      assert.ok(!log.includes("sk-test"), "the API key never appears");
+    });
+
+    it("-v shows truncated prompts and replies on the console; without it, none", async () => {
+      const quiet = await run(["--log-dir", path.join(root, "logs-b")]);
+      assert.ok(!quiet.err.includes("Review the change to"));
+
+      const verbose = await run(["-v", "--log-dir", path.join(root, "logs-c")]);
+      assert.equal(verbose.code, 0, verbose.err);
+      const line = verbose.err
+        .split("\n")
+        .find((l) => l.startsWith("debug: llm → [user] Review the change to"));
+      assert.ok(line, "user prompt preview shown");
+      assert.match(line, /… \(\d+ chars\)$/);
+      assert.ok(line.length < 400, "truncated to logging.prompt_preview_chars (300)");
+      assert.match(verbose.err, /debug: llm ← .* \(\d+ chars\)/);
+      assert.match(verbose.err, /debug: llm tokens: .* in \d+ ms/);
+    });
+
+    it("--no-log writes nothing", async () => {
+      const dir = path.join(root, "logs-d");
+      const r = await run(["--no-log", "--log-dir", dir]);
+      assert.equal(r.code, 0, r.err);
+      await assert.rejects(readdir(dir));
+      assert.ok(!r.err.includes("log: "));
     });
   });
 

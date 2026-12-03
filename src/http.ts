@@ -99,6 +99,16 @@ export class HttpClient {
         const isTimeout = err instanceof Error && err.name === "TimeoutError";
         const reason = isTimeout ? `timed out after ${timeoutMs} ms` : describeNetworkError(err);
         this.#opts.log.debug(`${this.service} ${method} ${shown} failed in ${ms} ms: ${reason}`);
+        this.#opts.log.trace({
+          service: this.service,
+          method,
+          url: url.toString(),
+          attempt,
+          requestHeaders: headers,
+          requestBody: body,
+          error: reason,
+          ms,
+        });
         if (attempt < maxAttempts) {
           await this.#sleep(backoffMs(attempt));
           continue;
@@ -111,6 +121,18 @@ export class HttpClient {
       const text = await res.text();
       const ms = Math.round(performance.now() - started);
       this.#opts.log.debug(`${this.service} ${method} ${shown} → ${res.status} in ${ms} ms`);
+      // Full request/response (secrets masked) goes only to the local run log, never the console.
+      this.#opts.log.trace({
+        service: this.service,
+        method,
+        url: url.toString(),
+        attempt,
+        requestHeaders: headers,
+        requestBody: body,
+        status: res.status,
+        responseBody: text,
+        ms,
+      });
       if (res.ok) return { status: res.status, headers: res.headers, text };
       if (attempt < maxAttempts && RETRYABLE_STATUS.has(res.status)) {
         await this.#sleep(retryAfterMs(res.headers) ?? backoffMs(attempt));

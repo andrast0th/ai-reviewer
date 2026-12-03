@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -70,6 +70,7 @@ describe("mr-reviewer check", () => {
       ...defaultIo(),
       argv,
       env,
+      cwd: dir, // run logs go to the temp dir, not the project
       stdout: (s) => out.push(s),
       stderr: (s) => err.push(s),
       platform: "linux", // no keychain lookups in tests
@@ -91,6 +92,35 @@ describe("mr-reviewer check", () => {
     };
     return main(io).then((code) => ({ code, out: out.join(""), err: err.join("") }));
   }
+
+  it("logs every GitLab, Jira, Sonar and LLM call to the run log, secrets masked", async () => {
+    const logDir = path.join(dir, "check-logs");
+    const r = await run(
+      ["check", "--config", cfgPath, "--log-dir", logDir],
+      ENV,
+      fakeFetch(routes()),
+    );
+    assert.equal(r.code, 0, r.err + r.out);
+    const [file] = await readdir(logDir);
+    const log = await readFile(path.join(logDir, file ?? ""), "utf8");
+    for (const call of [
+      "llm GET https://llm.test/v1/models → 200",
+      "llm POST https://llm.test/v1/chat/completions → 200",
+      "gitlab GET https://gitlab.test/api/v4/user → 200",
+      "gitlab GET https://gitlab.test/api/v4/personal_access_tokens/self → 200",
+      "jira GET https://jira.test/rest/api/2/myself → 200",
+      "sonar GET https://sonar.test/api/server/version → 200",
+    ]) {
+      assert.ok(log.includes(call), `missing: ${call}`);
+    }
+    assert.match(log, /PRIVATE-TOKEN: \*\*\*/);
+    assert.match(log, /"username": "test\.user"/, "response bodies are there");
+    for (const secret of Object.values(ENV)) assert.ok(!log.includes(secret), `leaked ${secret}`);
+    assert.ok(
+      !log.includes(Buffer.from("sonar-secret:").toString("base64")),
+      "basic auth masked too",
+    );
+  });
 
   it("reports every service and exits 0 when all pass", async () => {
     const f = fakeFetch(routes());

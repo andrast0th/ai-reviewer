@@ -1,7 +1,7 @@
 import type { LlmConfig } from "./config.ts";
 import { ConfigError, LlmError } from "./errors.ts";
 import { type FetchFn, HttpClient } from "./http.ts";
-import type { Logger } from "./log.ts";
+import { type Logger, preview } from "./log.ts";
 import { JSON_RETRY_NUDGE } from "./review/prompts.ts";
 
 export interface ChatMessage {
@@ -206,10 +206,15 @@ export class LlmClient {
       max_tokens: opts.maxTokens ?? this.#cfg.maxOutputTokens,
       stream: false,
     };
+    // --verbose: one truncated line per message; the full text is in the run log.
+    const n = this.#log.previewChars;
+    for (const m of messages) this.#log.debug(`llm → [${m.role}] ${preview(m.content, n)}`);
+    const started = performance.now();
     // Chat completions have no side effects, so retrying 429/5xx is safe.
     const res = parseChat(await this.#http.postJson("chat/completions", body, { retry: true }));
+    this.#log.debug(`llm ← ${preview(res.content, n)}`);
     this.#log.debug(
-      `llm tokens: prompt=${res.promptTokens ?? "?"} completion=${res.completionTokens ?? "?"} finish=${res.finishReason ?? "?"}`,
+      `llm tokens: prompt=${res.promptTokens ?? "?"} completion=${res.completionTokens ?? "?"} finish=${res.finishReason ?? "?"} in ${Math.round(performance.now() - started)} ms`,
     );
     return res;
   }
